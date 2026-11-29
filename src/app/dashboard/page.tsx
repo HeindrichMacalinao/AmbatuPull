@@ -32,6 +32,7 @@ import type { RoleName, AppUser } from '@/types/erp';
 import CustomerManagement from '@/components/CustomerManagement';
 import ProductManagement from '@/components/ProductManagement';
 import HumanResourcesManagement from '@/components/HumanResourcesManagement';
+import SalesManagement from '@/components/SalesManagement';
 
 type DashboardTab =
   | 'overview'
@@ -664,36 +665,8 @@ export default function DashboardPage() {
 
           {/* TAB 5: SALES & ORDERS */}
           {activeTab === 'sales' && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <ShoppingCart className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-                  Sales Orders &amp; Distribution Ledger (§3.6)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Transactional order headers, line item auto-pricing, and receipts
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Orders Logged</div>
-                  <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">124 Transactions</div>
-                  <div className="text-[11px] text-slate-500 mt-1">Stored in SALES header table</div>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Total Collections</div>
-                  <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">$665,326.58</div>
-                  <div className="text-[11px] text-slate-500 mt-1">Logged in PAYMENT registry</div>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Distribution Scope</div>
-                  <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">7 Rights</div>
-                  <div className="text-[11px] text-slate-500 mt-1">sales.*, detail.*, payment.*</div>
-                </div>
-              </div>
+            <div className="animate-in fade-in">
+              <SalesManagement role={activeRole} user={currentUser} />
             </div>
           )}
 
