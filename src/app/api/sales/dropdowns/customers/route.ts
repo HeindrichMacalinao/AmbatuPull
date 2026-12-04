@@ -8,7 +8,7 @@ export async function GET() {
       customers: customers.map((c: any) => ({
         custNo: c.custNo,
         custName: c.custName,
-        payTerm: c.payTerm ?? null,
+        payTerms: c.payTerms ?? null,
       })),
     });
   } catch (err: any) {

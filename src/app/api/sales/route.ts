@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSales, createSale, getUserGrantedRights } from '@/lib/erp-db';
 
-async function assertSalesRight(request: Request, rightCode: 'sales.add') {
+async function assertSalesRight(request: Request, rightCode: 'sale.add') {
   const role = request.headers.get('x-user-role') || 'User';
   if (role === 'Admin' || role === 'Superadmin') return;
 
@@ -40,14 +40,18 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    await assertSalesRight(request, 'sales.add');
+    await assertSalesRight(request, 'sale.add');
     const body = await request.json();
 
     const salesDate = typeof body.salesDate === 'string' ? body.salesDate.trim() : '';
     const custNo = typeof body.custNo === 'string' ? body.custNo.trim() : '';
     const empNo = typeof body.empNo === 'string' ? body.empNo.trim() : '';
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(salesDate) || !custNo || !empNo) {
+    const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(salesDate) ? new Date(`${salesDate}T00:00:00Z`) : null;
+    const isValidCalendarDate =
+      parsedDate !== null && !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().startsWith(salesDate);
+
+    if (!isValidCalendarDate || !custNo || !empNo) {
       return NextResponse.json(
         { error: 'Valid salesDate (YYYY-MM-DD), custNo, and empNo are required' },
         { status: 400 }

@@ -29,7 +29,12 @@ async function assertSalesAccess(pool, requester) {
     const hasSalesRight = requester.rights.some(
       (r) =>
         typeof r === 'string' &&
-        (r.startsWith('sales.') || r.startsWith('payment.') || r === 'sales' || r === '*')
+        (r.startsWith('sale.') ||
+          r.startsWith('saledetail.') ||
+          r.startsWith('sales.') ||
+          r.startsWith('payment.') ||
+          r === 'sales' ||
+          r === '*')
     );
     if (hasSalesRight) return;
   }
@@ -40,7 +45,9 @@ async function assertSalesAccess(pool, requester) {
      WHERE userId = $1
        AND status = 'Active'
        AND (
-         rightCode LIKE 'sales.%'
+         rightCode LIKE 'sale.%'
+         OR rightCode LIKE 'saledetail.%'
+         OR rightCode LIKE 'sales.%'
          OR rightCode LIKE 'payment.%'
          OR rightCode = 'sales'
        )
@@ -120,8 +127,8 @@ async function listSales({ requester, search, status } = {}) {
   let query = `
     SELECT s.transNo, s.salesDate, s.custNo, c.custName, s.empNo,
            e.firstName, e.lastName, s.status, s.stamp,
-           COALESCE((
-             SELECT SUM(sd.qty * COALESCE((
+           ROUND(COALESCE((
+             SELECT SUM(sd.quantity * COALESCE((
                SELECT ph.unitPrice
                FROM PRICEHIST ph
                WHERE ph.prodCode = sd.prodCode
@@ -132,7 +139,7 @@ async function listSales({ requester, search, status } = {}) {
              ), 0))
              FROM SALESDETAIL sd
              WHERE sd.transNo = s.transNo AND sd.status = 'Active'
-           ), 0) AS totalAmount
+           ), 0), 2) AS totalAmount
     FROM SALES s
     LEFT JOIN CUSTOMER c ON c.custNo = s.custNo
     LEFT JOIN EMPLOYEE e ON e.empNo = s.empNo
@@ -173,6 +180,7 @@ async function listSales({ requester, search, status } = {}) {
     const lastName = r.lastName ?? r.lastname ?? '';
     const empName = [firstName, lastName].filter(Boolean).join(' ').trim() || null;
 
+    const totalVal = Number(r.totalAmount ?? r.totalamount ?? 0);
     const base = {
       transNo: r.transNo ?? r.transno,
       salesDate: r.salesDate ?? r.salesdate,
@@ -180,7 +188,9 @@ async function listSales({ requester, search, status } = {}) {
       custName: r.custName ?? r.custname ?? null,
       empNo: r.empNo ?? r.empno,
       empName,
-      totalAmount: Number(r.totalAmount ?? r.totalamount ?? 0),
+      employeeName: empName,
+      total: totalVal,
+      totalAmount: totalVal,
     };
 
     if (isStandardUser) return base;
@@ -217,7 +227,7 @@ async function listSales({ requester, search, status } = {}) {
 async function createSale({ data = {}, requester } = {}) {
   const pool = dbPool.getPool();
 
-  await assertSalesRight(pool, requester, 'sales.add');
+  await assertSalesRight(pool, requester, 'sale.add');
 
   const salesDate = typeof data.salesDate === 'string' ? data.salesDate.trim() : '';
   const custNo = typeof data.custNo === 'string' ? data.custNo.trim() : '';
@@ -291,13 +301,13 @@ async function getActiveCustomerDropdown({ requester } = {}) {
   await assertSalesAccess(pool, requester);
 
   const { rows } = await pool.query(
-    "SELECT custNo, custName, payTerm FROM CUSTOMER WHERE status = 'Active' ORDER BY custName ASC"
+    "SELECT custNo, custName, payTerms FROM CUSTOMER WHERE status = 'Active' ORDER BY custName ASC"
   );
   return {
     customers: rows.map((r) => ({
       custNo: r.custNo ?? r.custno,
       custName: r.custName ?? r.custname,
-      payTerm: r.payTerm ?? r.payterm ?? null,
+      payTerms: r.payTerms ?? r.payterms ?? null,
     })),
   };
 }

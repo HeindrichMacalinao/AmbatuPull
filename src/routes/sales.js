@@ -14,7 +14,7 @@ router.use(authenticate);
 
 // Sales Header Management API (S4-DEV-01)
 router.get('/', getSales);
-router.post('/', requireRight('sales.add'), createSale);
+router.post('/', requireRight('sale.add'), createSale);
 router.get('/dropdowns/customers', getCustomerDropdown);
 router.get('/dropdowns/employees', getSalespersonDropdown);
 

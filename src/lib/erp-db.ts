@@ -2843,6 +2843,8 @@ export interface SaleRecord {
   custName?: string | null;
   empNo: string;
   empName?: string | null;
+  employeeName?: string | null;
+  total?: number;
   totalAmount?: number;
   status?: string;
   stamp?: string;
@@ -2873,8 +2875,8 @@ export async function getSales({
   let query = `
     SELECT s.transNo, s.salesDate, s.custNo, c.custName, s.empNo,
            e.firstName, e.lastName, s.status, s.stamp,
-           COALESCE((
-             SELECT SUM(sd.qty * COALESCE((
+           ROUND(COALESCE((
+             SELECT SUM(sd.quantity * COALESCE((
                SELECT ph.unitPrice
                FROM PRICEHIST ph
                WHERE ph.prodCode = sd.prodCode
@@ -2885,7 +2887,7 @@ export async function getSales({
              ), 0))
              FROM SALESDETAIL sd
              WHERE sd.transNo = s.transNo AND sd.status = 'Active'
-           ), 0) AS totalAmount
+           ), 0), 2) AS totalAmount
     FROM SALES s
     LEFT JOIN CUSTOMER c ON c.custNo = s.custNo
     LEFT JOIN EMPLOYEE e ON e.empNo = s.empNo
@@ -2922,6 +2924,7 @@ export async function getSales({
   const rows = db.prepare(query).all(...params) as any[];
   const sales: SaleRecord[] = rows.map((r) => {
     const empName = [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null;
+    const totalVal = Number(r.totalAmount || 0);
     const base: SaleRecord = {
       transNo: r.transNo,
       salesDate: r.salesDate,
@@ -2929,7 +2932,9 @@ export async function getSales({
       custName: r.custName ?? null,
       empNo: r.empNo,
       empName,
-      totalAmount: Number(r.totalAmount || 0),
+      employeeName: empName,
+      total: totalVal,
+      totalAmount: totalVal,
     };
     if (isStandardUser) return base;
     return { ...base, status: r.status, stamp: r.stamp };
