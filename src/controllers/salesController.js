@@ -49,9 +49,78 @@ async function getSalespersonDropdown(req, res, next) {
   }
 }
 
+async function getSaleDetails(req, res, next) {
+  try {
+    const result = await salesService.listSaleDetails({
+      transNo: req.params.transNo,
+      requester: req.user,
+      status: req.query.status,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function addSaleDetail(req, res, next) {
+  try {
+    const detail = await salesService.addSaleDetail({
+      transNo: req.params.transNo,
+      data: req.body,
+      requester: req.user,
+    });
+    res.status(201).json({
+      message: 'Sale line item added successfully',
+      detail,
+      ...detail,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateSaleDetail(req, res, next) {
+  try {
+    const detail = await salesService.updateSaleDetail({
+      transNo: req.params.transNo,
+      prodCode: req.params.prodCode,
+      data: req.body,
+      requester: req.user,
+    });
+    res.status(200).json({
+      message: 'Sale line item updated successfully',
+      detail,
+      ...detail,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteSaleDetail(req, res, next) {
+  try {
+    const detail = await salesService.softDeleteSaleDetail({
+      transNo: req.params.transNo,
+      prodCode: req.params.prodCode,
+      requester: req.user,
+    });
+    res.status(200).json({
+      message: 'Sale line item deleted successfully',
+      detail,
+      ...detail,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getSales,
   createSale,
   getCustomerDropdown,
   getSalespersonDropdown,
+  getSaleDetails,
+  addSaleDetail,
+  updateSaleDetail,
+  deleteSaleDetail,
 };
