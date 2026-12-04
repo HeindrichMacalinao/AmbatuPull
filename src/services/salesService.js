@@ -331,6 +331,358 @@ async function getActiveSalespersonDropdown({ requester } = {}) {
   };
 }
 
+/**
+ * GET /api/sales/:transNo/details (§3.6 Figures 25, 26, §2.5, S4-DEV-02).
+ */
+async function listSaleDetails({ transNo, requester, status } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'saledetail.view');
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const isStandardUser = requester.role === 'User';
+  if (isStandardUser && saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
+
+  let query = `
+    SELECT sd.transNo, sd.prodCode, p.description, sd.quantity, sd.status, sd.stamp,
+           COALESCE((
+             SELECT ph.unitPrice
+             FROM PRICEHIST ph
+             WHERE ph.prodCode = sd.prodCode
+               AND ph.status = 'Active'
+               AND ph.effDate <= $2
+             ORDER BY ph.effDate DESC
+             LIMIT 1
+           ), 0) AS unitPrice
+    FROM SALESDETAIL sd
+    LEFT JOIN PRODUCT p ON p.prodCode = sd.prodCode
+    WHERE sd.transNo = $1
+  `;
+
+  if (isStandardUser) {
+    query += " AND sd.status = 'Active'";
+  } else {
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus === 'inactive') {
+      query += " AND sd.status = 'Inactive'";
+    } else if (normalizedStatus !== 'all') {
+      query += " AND sd.status = 'Active'";
+    }
+  }
+
+  query += ' ORDER BY sd.prodCode ASC';
+
+  const { rows } = await pool.query(query, [trimmedTrans, salesDate]);
+
+  let totalAmount = 0;
+  const details = rows.map((r) => {
+    const qty = Number(r.quantity ?? 0);
+    const unitPrice = Number(r.unitPrice ?? r.unitprice ?? 0);
+    const lineTotal = Math.round(qty * unitPrice * 100) / 100;
+    if (r.status === 'Active' || isStandardUser) {
+      totalAmount = Math.round((totalAmount + lineTotal) * 100) / 100;
+    }
+
+    const base = {
+      transNo: r.transNo ?? r.transno,
+      prodCode: r.prodCode ?? r.prodcode,
+      description: r.description ?? null,
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+    };
+
+    if (isStandardUser) return base;
+    return { ...base, status: r.status, stamp: r.stamp };
+  });
+
+  return {
+    transNo: trimmedTrans,
+    salesDate,
+    details,
+    total: details.length,
+    totalAmount,
+  };
+}
+
+/**
+ * POST /api/sales/:transNo/details (Add Sale Line Item) (S4-DEV-02).
+ */
+async function addSaleDetail({ transNo, data = {}, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'saledetail.add');
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  const prodCode = typeof data.prodCode === 'string' ? data.prodCode.trim() : '';
+  const quantity = Number(data.quantity);
+
+  if (!trimmedTrans || !prodCode) {
+    const err = new Error('transNo and prodCode are required');
+    err.status = 400;
+    throw err;
+  }
+
+  if (!Number.isInteger(quantity) || quantity <= 0) {
+    const err = new Error('quantity must be a positive integer');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot add line items to an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
+
+  const prodRes = await pool.query('SELECT prodCode, description, status FROM PRODUCT WHERE prodCode = $1', [
+    prodCode,
+  ]);
+  if (prodRes.rows.length === 0 || prodRes.rows[0].status !== 'Active') {
+    const err = new Error(`Active product '${prodCode}' not found`);
+    err.status = 400;
+    throw err;
+  }
+
+  const dupRes = await pool.query(
+    'SELECT 1 FROM SALESDETAIL WHERE transNo = $1 AND prodCode = $2',
+    [trimmedTrans, prodCode]
+  );
+  if (dupRes.rows.length > 0) {
+    const err = new Error(`Product '${prodCode}' already exists on transaction '${trimmedTrans}'`);
+    err.status = 409;
+    throw err;
+  }
+
+  const priceRes = await pool.query(
+    `SELECT unitPrice FROM PRICEHIST
+     WHERE prodCode = $1 AND status = 'Active' AND effDate <= $2
+     ORDER BY effDate DESC LIMIT 1`,
+    [prodCode, salesDate]
+  );
+  if (priceRes.rows.length === 0) {
+    const err = new Error(`No active price found for product '${prodCode}' as of ${salesDate}`);
+    err.status = 400;
+    throw err;
+  }
+  const unitPrice = Number(priceRes.rows[0].unitPrice ?? priceRes.rows[0].unitprice ?? 0);
+  const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
+  const stamp = formatAuditStamp('CREATED', requester);
+
+  await pool.query(
+    `INSERT INTO SALESDETAIL (transNo, prodCode, quantity, status, stamp)
+     VALUES ($1, $2, $3, 'Active', $4)`,
+    [trimmedTrans, prodCode, quantity, stamp]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'CREATED', 'SALESDETAIL', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        `${trimmedTrans}|${prodCode}`,
+        JSON.stringify({ transNo: trimmedTrans, prodCode, quantity, unitPrice, lineTotal, status: 'Active' }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    transNo: trimmedTrans,
+    prodCode,
+    description: prodRes.rows[0].description ?? null,
+    quantity,
+    unitPrice,
+    lineTotal,
+    status: 'Active',
+    stamp,
+  };
+}
+
+/**
+ * PUT /api/sales/:transNo/details/:prodCode (Edit Sale Line Item Quantity) (S4-DEV-02).
+ */
+async function updateSaleDetail({ transNo, prodCode, data = {}, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'saledetail.edit');
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  const trimmedProd = typeof prodCode === 'string' ? prodCode.trim() : '';
+  const quantity = Number(data.quantity);
+
+  if (!trimmedTrans || !trimmedProd || !Number.isInteger(quantity) || quantity <= 0) {
+    const err = new Error('Valid transNo, prodCode, and positive integer quantity are required');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
+  const existingRes = await pool.query(
+    'SELECT * FROM SALESDETAIL WHERE transNo = $1 AND prodCode = $2',
+    [trimmedTrans, trimmedProd]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Sale line item not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    err.status = 400;
+    throw err;
+  }
+  const stamp = formatAuditStamp('EDITED', requester);
+
+  await pool.query(
+    `UPDATE SALESDETAIL SET quantity = $1, stamp = $2 WHERE transNo = $3 AND prodCode = $4`,
+    [quantity, stamp, trimmedTrans, trimmedProd]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'EDITED', 'SALESDETAIL', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        `${trimmedTrans}|${trimmedProd}`,
+        JSON.stringify({ before: { quantity: existing.quantity }, after: { quantity } }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    transNo: trimmedTrans,
+    prodCode: trimmedProd,
+    quantity,
+    status: existing.status,
+    stamp,
+  };
+}
+
+/**
+ * DELETE /api/sales/:transNo/details/:prodCode (Soft Delete Sale Line Item) (S4-DEV-02).
+ */
+async function softDeleteSaleDetail({ transNo, prodCode, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'saledetail.delete');
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  const trimmedProd = typeof prodCode === 'string' ? prodCode.trim() : '';
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
+  const existingRes = await pool.query(
+    'SELECT * FROM SALESDETAIL WHERE transNo = $1 AND prodCode = $2',
+    [trimmedTrans, trimmedProd]
+  );
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Sale line item not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    err.status = 400;
+    throw err;
+  }
+  if (existing.status === 'Inactive') {
+    const err = new Error('Sale line item is already inactive');
+    err.status = 400;
+    throw err;
+  }
+
+  const stamp = formatAuditStamp('DELETED', requester);
+
+  await pool.query(
+    `UPDATE SALESDETAIL SET status = 'Inactive', stamp = $1 WHERE transNo = $2 AND prodCode = $3`,
+    [stamp, trimmedTrans, trimmedProd]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'DELETED', 'SALESDETAIL', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        `${trimmedTrans}|${trimmedProd}`,
+        JSON.stringify({ before: { status: existing.status }, after: { status: 'Inactive' } }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    transNo: trimmedTrans,
+    prodCode: trimmedProd,
+    status: 'Inactive',
+    stamp,
+  };
+}
+
 module.exports = {
   assertSalesAccess,
   assertSalesRight,
@@ -339,4 +691,8 @@ module.exports = {
   createSale,
   getActiveCustomerDropdown,
   getActiveSalespersonDropdown,
+  listSaleDetails,
+  addSaleDetail,
+  updateSaleDetail,
+  softDeleteSaleDetail,
 };

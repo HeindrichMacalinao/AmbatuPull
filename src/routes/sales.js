@@ -6,6 +6,10 @@ const {
   createSale,
   getCustomerDropdown,
   getSalespersonDropdown,
+  getSaleDetails,
+  addSaleDetail,
+  updateSaleDetail,
+  deleteSaleDetail,
 } = require('../controllers/salesController');
 const { authenticate, requireRight } = require('../middleware/authMiddleware');
 
@@ -17,5 +21,11 @@ router.get('/', getSales);
 router.post('/', requireRight('sale.add'), createSale);
 router.get('/dropdowns/customers', getCustomerDropdown);
 router.get('/dropdowns/employees', getSalespersonDropdown);
+
+// Sale Line Items API (S4-DEV-02)
+router.get('/:transNo/details', requireRight('saledetail.view'), getSaleDetails);
+router.post('/:transNo/details', requireRight('saledetail.add'), addSaleDetail);
+router.put('/:transNo/details/:prodCode', requireRight('saledetail.edit'), updateSaleDetail);
+router.delete('/:transNo/details/:prodCode', requireRight('saledetail.delete'), deleteSaleDetail);
 
 module.exports = router;

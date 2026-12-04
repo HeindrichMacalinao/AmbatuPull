@@ -3018,3 +3018,308 @@ export async function createSale({
     stamp,
   };
 }
+
+export interface SaleDetailRecord {
+  transNo: string;
+  prodCode: string;
+  description?: string | null;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  status?: string;
+  stamp?: string;
+}
+
+export async function getSaleDetails({
+  transNo,
+  status,
+  role = 'Admin',
+}: {
+  transNo: string;
+  status?: string;
+  role?: string;
+}) {
+  const db = getSqliteDb();
+  const trimmedTrans = transNo.trim();
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const isStandardUser = role === 'User';
+  if (isStandardUser && saleRow.status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRow.salesDate;
+
+  let query = `
+    SELECT sd.transNo, sd.prodCode, p.description, sd.quantity, sd.status, sd.stamp,
+           COALESCE((
+             SELECT ph.unitPrice
+             FROM PRICEHIST ph
+             WHERE ph.prodCode = sd.prodCode
+               AND ph.status = 'Active'
+               AND ph.effDate <= ?
+             ORDER BY ph.effDate DESC
+             LIMIT 1
+           ), 0) AS unitPrice
+    FROM SALESDETAIL sd
+    LEFT JOIN PRODUCT p ON p.prodCode = sd.prodCode
+    WHERE sd.transNo = ?
+  `;
+
+  if (isStandardUser) {
+    query += " AND sd.status = 'Active'";
+  } else {
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus === 'inactive') {
+      query += " AND sd.status = 'Inactive'";
+    } else if (normalizedStatus !== 'all') {
+      query += " AND sd.status = 'Active'";
+    }
+  }
+
+  query += ' ORDER BY sd.prodCode ASC';
+
+  const rows = db.prepare(query).all(salesDate, trimmedTrans) as any[];
+  let totalAmount = 0;
+
+  const details: SaleDetailRecord[] = rows.map((r) => {
+    const qty = Number(r.quantity || 0);
+    const unitPrice = Number(r.unitPrice || 0);
+    const lineTotal = Math.round(qty * unitPrice * 100) / 100;
+    if (r.status === 'Active' || isStandardUser) {
+      totalAmount = Math.round((totalAmount + lineTotal) * 100) / 100;
+    }
+
+    const base: SaleDetailRecord = {
+      transNo: r.transNo,
+      prodCode: r.prodCode,
+      description: r.description ?? null,
+      quantity: qty,
+      unitPrice,
+      lineTotal,
+    };
+
+    if (isStandardUser) return base;
+    return { ...base, status: r.status, stamp: r.stamp };
+  });
+
+  return {
+    transNo: trimmedTrans,
+    salesDate,
+    details,
+    total: details.length,
+    totalAmount,
+  };
+}
+
+export async function addSaleDetail({
+  transNo,
+  prodCode,
+  quantity,
+  actor = 'system',
+}: {
+  transNo: string;
+  prodCode: string;
+  quantity: number;
+  actor?: string;
+}): Promise<SaleDetailRecord> {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedTrans = transNo.trim();
+  const trimmedProd = prodCode.trim();
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot add line items to an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const prodRow = db.prepare('SELECT prodCode, description, status FROM PRODUCT WHERE prodCode = ?').get(trimmedProd) as any;
+  if (!prodRow || prodRow.status !== 'Active') {
+    const err = new Error(`Active product '${trimmedProd}' not found`);
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const dup = db
+    .prepare('SELECT 1 FROM SALESDETAIL WHERE transNo = ? AND prodCode = ?')
+    .get(trimmedTrans, trimmedProd);
+  if (dup) {
+    const err = new Error(`Product '${trimmedProd}' already exists on transaction '${trimmedTrans}'`);
+    (err as any).status = 409;
+    throw err;
+  }
+
+  const priceRow = db
+    .prepare(
+      "SELECT unitPrice FROM PRICEHIST WHERE prodCode = ? AND status = 'Active' AND effDate <= ? ORDER BY effDate DESC LIMIT 1"
+    )
+    .get(trimmedProd, saleRow.salesDate) as any;
+  if (!priceRow) {
+    const err = new Error(`No active price found for product '${trimmedProd}' as of ${saleRow.salesDate}`);
+    (err as any).status = 400;
+    throw err;
+  }
+  const unitPrice = Number(priceRow.unitPrice || 0);
+  const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
+  const stamp = formatJobStamp('CREATED', actor);
+
+  db.prepare(
+    `INSERT INTO SALESDETAIL (transNo, prodCode, quantity, status, stamp)
+     VALUES (?, ?, ?, 'Active', ?)`
+  ).run(trimmedTrans, trimmedProd, quantity, stamp);
+
+  return {
+    transNo: trimmedTrans,
+    prodCode: trimmedProd,
+    description: prodRow.description ?? null,
+    quantity,
+    unitPrice,
+    lineTotal,
+    status: 'Active',
+    stamp,
+  };
+}
+
+export async function updateSaleDetail({
+  transNo,
+  prodCode,
+  quantity,
+  actor = 'system',
+}: {
+  transNo: string;
+  prodCode: string;
+  quantity: number;
+  actor?: string;
+}) {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedTrans = transNo.trim();
+  const trimmedProd = prodCode.trim();
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM SALESDETAIL WHERE transNo = ? AND prodCode = ?')
+    .get(trimmedTrans, trimmedProd) as any;
+  if (!existing) {
+    const err = new Error('Sale line item not found');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const priceRow = db
+    .prepare(
+      "SELECT unitPrice FROM PRICEHIST WHERE prodCode = ? AND status = 'Active' AND effDate <= ? ORDER BY effDate DESC LIMIT 1"
+    )
+    .get(trimmedProd, saleRow.salesDate) as any;
+  const unitPrice = priceRow ? Number(priceRow.unitPrice || 0) : 0;
+  const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
+
+  const stamp = formatJobStamp('EDITED', actor);
+  db.prepare('UPDATE SALESDETAIL SET quantity = ?, stamp = ? WHERE transNo = ? AND prodCode = ?').run(
+    quantity,
+    stamp,
+    trimmedTrans,
+    trimmedProd
+  );
+
+  return {
+    transNo: trimmedTrans,
+    prodCode: trimmedProd,
+    quantity,
+    unitPrice,
+    lineTotal,
+    status: existing.status,
+    stamp,
+  };
+}
+
+export async function softDeleteSaleDetail({
+  transNo,
+  prodCode,
+  actor = 'system',
+}: {
+  transNo: string;
+  prodCode: string;
+  actor?: string;
+}) {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedTrans = transNo.trim();
+  const trimmedProd = prodCode.trim();
+
+  const saleRow = db.prepare('SELECT transNo, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot delete line items of an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM SALESDETAIL WHERE transNo = ? AND prodCode = ?')
+    .get(trimmedTrans, trimmedProd) as any;
+  if (!existing) {
+    const err = new Error('Sale line item not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (existing.status === 'Inactive') {
+    const err = new Error('Sale line item is already inactive');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const stamp = formatJobStamp('DELETED', actor);
+  db.prepare("UPDATE SALESDETAIL SET status = 'Inactive', stamp = ? WHERE transNo = ? AND prodCode = ?").run(
+    stamp,
+    trimmedTrans,
+    trimmedProd
+  );
+
+  return {
+    transNo: trimmedTrans,
+    prodCode: trimmedProd,
+    status: 'Inactive',
+    stamp,
+  };
+}
