@@ -9,6 +9,7 @@ const dashboardRouter = require('./dashboard');
 const customersRouter = require('./customers');
 const productsRouter = require('./products');
 const hrRouter = require('./hr');
+const salesRouter = require('./sales');
 
 const router = express.Router();
 
@@ -21,5 +22,6 @@ router.use('/customers', customersRouter);
 router.use('/products', productsRouter);
 router.use('/hr', hrRouter);
 router.use('/jobs', hrRouter.jobsRouter);
+router.use('/sales', salesRouter);
 
 module.exports = router;

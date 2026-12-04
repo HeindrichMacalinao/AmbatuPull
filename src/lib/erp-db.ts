@@ -2835,3 +2835,186 @@ export async function restoreJobHistory({
     stamp,
   };
 }
+
+export interface SaleRecord {
+  transNo: string;
+  salesDate: string;
+  custNo: string;
+  custName?: string | null;
+  empNo: string;
+  empName?: string | null;
+  employeeName?: string | null;
+  total?: number;
+  totalAmount?: number;
+  status?: string;
+  stamp?: string;
+}
+
+export interface SaleListResult {
+  sales: SaleRecord[];
+  total: number;
+  counts?: {
+    active: number;
+    inactive: number;
+    all: number;
+  };
+}
+
+export async function getSales({
+  search,
+  status,
+  role = 'Admin',
+}: {
+  search?: string;
+  status?: string;
+  role?: string;
+} = {}): Promise<SaleListResult> {
+  const db = getSqliteDb();
+  const isStandardUser = role === 'User';
+
+  let query = `
+    SELECT s.transNo, s.salesDate, s.custNo, c.custName, s.empNo,
+           e.firstName, e.lastName, s.status, s.stamp,
+           ROUND(COALESCE((
+             SELECT SUM(sd.quantity * COALESCE((
+               SELECT ph.unitPrice
+               FROM PRICEHIST ph
+               WHERE ph.prodCode = sd.prodCode
+                 AND ph.status = 'Active'
+                 AND ph.effDate <= s.salesDate
+               ORDER BY ph.effDate DESC
+               LIMIT 1
+             ), 0))
+             FROM SALESDETAIL sd
+             WHERE sd.transNo = s.transNo AND sd.status = 'Active'
+           ), 0), 2) AS totalAmount
+    FROM SALES s
+    LEFT JOIN CUSTOMER c ON c.custNo = s.custNo
+    LEFT JOIN EMPLOYEE e ON e.empNo = s.empNo
+  `;
+
+  const whereClauses: string[] = [];
+  const params: any[] = [];
+
+  if (isStandardUser) {
+    whereClauses.push("s.status = 'Active'");
+  } else {
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus === 'inactive') {
+      whereClauses.push("s.status = 'Inactive'");
+    } else if (normalizedStatus !== 'all') {
+      whereClauses.push("s.status = 'Active'");
+    }
+  }
+
+  if (search && search.trim().length > 0) {
+    const pattern = `%${search.trim().toLowerCase()}%`;
+    whereClauses.push(
+      "(LOWER(s.transNo) LIKE ? OR LOWER(COALESCE(c.custName, '')) LIKE ? OR LOWER(COALESCE(e.firstName, '')) LIKE ? OR LOWER(COALESCE(e.lastName, '')) LIKE ?)"
+    );
+    params.push(pattern, pattern, pattern, pattern);
+  }
+
+  if (whereClauses.length > 0) {
+    query += ' WHERE ' + whereClauses.join(' AND ');
+  }
+
+  query += ' ORDER BY s.transNo DESC';
+
+  const rows = db.prepare(query).all(...params) as any[];
+  const sales: SaleRecord[] = rows.map((r) => {
+    const empName = [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null;
+    const totalVal = Number(r.totalAmount || 0);
+    const base: SaleRecord = {
+      transNo: r.transNo,
+      salesDate: r.salesDate,
+      custNo: r.custNo,
+      custName: r.custName ?? null,
+      empNo: r.empNo,
+      empName,
+      employeeName: empName,
+      total: totalVal,
+      totalAmount: totalVal,
+    };
+    if (isStandardUser) return base;
+    return { ...base, status: r.status, stamp: r.stamp };
+  });
+
+  if (isStandardUser) {
+    return { sales, total: sales.length };
+  }
+
+  const countRows = db.prepare('SELECT status, COUNT(*) as count FROM SALES GROUP BY status').all() as any[];
+  let active = 0;
+  let inactive = 0;
+  for (const row of countRows) {
+    if (row.status === 'Active') active = Number(row.count || 0);
+    else if (row.status === 'Inactive') inactive = Number(row.count || 0);
+  }
+
+  return {
+    sales,
+    total: sales.length,
+    counts: { active, inactive, all: active + inactive },
+  };
+}
+
+export async function createSale({
+  salesDate,
+  custNo,
+  empNo,
+  actor = 'system',
+}: {
+  salesDate: string;
+  custNo: string;
+  empNo: string;
+  actor?: string;
+}): Promise<SaleRecord> {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedCust = custNo.trim();
+  const trimmedEmp = empNo.trim();
+  const trimmedDate = salesDate.trim();
+
+  const custRow = db.prepare('SELECT custNo, custName, status FROM CUSTOMER WHERE custNo = ?').get(trimmedCust) as any;
+  if (!custRow || custRow.status !== 'Active') {
+    const err = new Error(`Active customer '${trimmedCust}' not found`);
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const empRow = db.prepare('SELECT empNo, status FROM EMPLOYEE WHERE empNo = ?').get(trimmedEmp) as any;
+  if (!empRow || empRow.status !== 'Active') {
+    const err = new Error(`Active employee '${trimmedEmp}' not found`);
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const latestRow = db.prepare('SELECT transNo FROM SALES ORDER BY transNo DESC LIMIT 1').get() as any;
+  let transNo = 'TR000001';
+  if (latestRow?.transNo) {
+    const match = String(latestRow.transNo).match(/^([A-Za-z-]+?)(\d+)$/);
+    if (match) {
+      const nextNum = parseInt(match[2], 10) + 1;
+      transNo = `${match[1]}${String(nextNum).padStart(match[2].length, '0')}`;
+    }
+  }
+
+  const stamp = formatJobStamp('CREATED', actor);
+
+  db.prepare(
+    `INSERT INTO SALES (transNo, salesDate, custNo, empNo, status, stamp)
+     VALUES (?, ?, ?, ?, 'Active', ?)`
+  ).run(transNo, trimmedDate, trimmedCust, trimmedEmp, stamp);
+
+  return {
+    transNo,
+    salesDate: trimmedDate,
+    custNo: trimmedCust,
+    custName: custRow.custName ?? null,
+    empNo: trimmedEmp,
+    status: 'Active',
+    stamp,
+  };
+}
