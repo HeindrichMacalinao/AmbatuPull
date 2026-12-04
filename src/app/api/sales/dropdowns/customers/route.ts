@@ -3,9 +3,9 @@ import { getCustomers } from '@/lib/erp-db';
 
 export async function GET() {
   try {
-    const result = await getCustomers({ status: 'Active', role: 'User' });
+    const customers = await getCustomers({ status: 'Active', role: 'User' });
     return NextResponse.json({
-      customers: result.customers.map((c: any) => ({
+      customers: customers.map((c: any) => ({
         custNo: c.custNo,
         custName: c.custName,
         payTerm: c.payTerm ?? null,
