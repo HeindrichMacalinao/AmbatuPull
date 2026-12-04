@@ -27,8 +27,14 @@ export async function PUT(
   try {
     await assertSaleDetailRight(request, 'saledetail.edit');
     const { transNo, prodCode } = await context.params;
-    const body = await request.json();
-    const quantity = Number(body.quantity);
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    }
+    const rawQty = body?.quantity;
+    const quantity = typeof rawQty === 'boolean' ? NaN : Number(rawQty);
 
     if (!Number.isInteger(quantity) || quantity <= 0) {
       return NextResponse.json({ error: 'Positive integer quantity is required' }, { status: 400 });

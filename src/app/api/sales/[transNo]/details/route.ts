@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSaleDetails, addSaleDetail, getUserGrantedRights } from '@/lib/erp-db';
 
-async function assertSaleDetailRight(request: Request, rightCode: 'saledetail.add') {
+async function assertSaleDetailRight(request: Request, rightCode: 'saledetail.view' | 'saledetail.add') {
   const role = request.headers.get('x-user-role') || 'User';
   if (role === 'Admin' || role === 'Superadmin') return;
 
@@ -25,6 +25,7 @@ export async function GET(
   context: { params: Promise<{ transNo: string }> }
 ) {
   try {
+    await assertSaleDetailRight(request, 'saledetail.view');
     const { transNo } = await context.params;
     const { searchParams } = new URL(request.url);
     const status = searchParams.get('status') || undefined;
@@ -48,10 +49,16 @@ export async function POST(
   try {
     await assertSaleDetailRight(request, 'saledetail.add');
     const { transNo } = await context.params;
-    const body = await request.json();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    }
 
-    const prodCode = typeof body.prodCode === 'string' ? body.prodCode.trim() : '';
-    const quantity = Number(body.quantity);
+    const prodCode = typeof body?.prodCode === 'string' ? body.prodCode.trim() : '';
+    const rawQty = body?.quantity;
+    const quantity = typeof rawQty === 'boolean' ? NaN : Number(rawQty);
 
     if (!prodCode || !Number.isInteger(quantity) || quantity <= 0) {
       return NextResponse.json(

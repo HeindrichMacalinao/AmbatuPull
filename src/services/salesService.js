@@ -336,7 +336,7 @@ async function getActiveSalespersonDropdown({ requester } = {}) {
  */
 async function listSaleDetails({ transNo, requester, status } = {}) {
   const pool = dbPool.getPool();
-  await assertSalesAccess(pool, requester);
+  await assertSalesRight(pool, requester, 'saledetail.view');
 
   const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
   if (!trimmedTrans) {
@@ -354,8 +354,14 @@ async function listSaleDetails({ transNo, requester, status } = {}) {
     throw err;
   }
 
-  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
   const isStandardUser = requester.role === 'User';
+  if (isStandardUser && saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
 
   let query = `
     SELECT sd.transNo, sd.prodCode, p.description, sd.quantity, sd.status, sd.stamp,
@@ -451,6 +457,12 @@ async function addSaleDetail({ transNo, data = {}, requester } = {}) {
     throw err;
   }
 
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot add line items to an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
   const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
 
   const prodRes = await pool.query('SELECT prodCode, description, status FROM PRODUCT WHERE prodCode = $1', [
@@ -478,7 +490,12 @@ async function addSaleDetail({ transNo, data = {}, requester } = {}) {
      ORDER BY effDate DESC LIMIT 1`,
     [prodCode, salesDate]
   );
-  const unitPrice = priceRes.rows.length > 0 ? Number(priceRes.rows[0].unitPrice ?? priceRes.rows[0].unitprice ?? 0) : 0;
+  if (priceRes.rows.length === 0) {
+    const err = new Error(`No active price found for product '${prodCode}' as of ${salesDate}`);
+    err.status = 400;
+    throw err;
+  }
+  const unitPrice = Number(priceRes.rows[0].unitPrice ?? priceRes.rows[0].unitprice ?? 0);
   const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
   const stamp = formatAuditStamp('CREATED', requester);
 
@@ -531,6 +548,20 @@ async function updateSaleDetail({ transNo, prodCode, data = {}, requester } = {}
     throw err;
   }
 
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
   const existingRes = await pool.query(
     'SELECT * FROM SALESDETAIL WHERE transNo = $1 AND prodCode = $2',
     [trimmedTrans, trimmedProd]
@@ -542,6 +573,11 @@ async function updateSaleDetail({ transNo, prodCode, data = {}, requester } = {}
   }
 
   const existing = existingRes.rows[0];
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    err.status = 400;
+    throw err;
+  }
   const stamp = formatAuditStamp('EDITED', requester);
 
   await pool.query(
@@ -582,6 +618,20 @@ async function softDeleteSaleDetail({ transNo, prodCode, requester } = {}) {
   const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
   const trimmedProd = typeof prodCode === 'string' ? prodCode.trim() : '';
 
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
   const existingRes = await pool.query(
     'SELECT * FROM SALESDETAIL WHERE transNo = $1 AND prodCode = $2',
     [trimmedTrans, trimmedProd]
@@ -593,6 +643,11 @@ async function softDeleteSaleDetail({ transNo, prodCode, requester } = {}) {
   }
 
   const existing = existingRes.rows[0];
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    err.status = 400;
+    throw err;
+  }
   if (existing.status === 'Inactive') {
     const err = new Error('Sale line item is already inactive');
     err.status = 400;

@@ -3049,8 +3049,14 @@ export async function getSaleDetails({
     throw err;
   }
 
-  const salesDate = saleRow.salesDate;
   const isStandardUser = role === 'User';
+  if (isStandardUser && saleRow.status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRow.salesDate;
 
   let query = `
     SELECT sd.transNo, sd.prodCode, p.description, sd.quantity, sd.status, sd.stamp,
@@ -3131,10 +3137,16 @@ export async function addSaleDetail({
   const trimmedTrans = transNo.trim();
   const trimmedProd = prodCode.trim();
 
-  const saleRow = db.prepare('SELECT transNo, salesDate FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
   if (!saleRow) {
     const err = new Error('Sale transaction not found');
     (err as any).status = 404;
+    throw err;
+  }
+
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot add line items to an inactive sale');
+    (err as any).status = 400;
     throw err;
   }
 
@@ -3159,7 +3171,12 @@ export async function addSaleDetail({
       "SELECT unitPrice FROM PRICEHIST WHERE prodCode = ? AND status = 'Active' AND effDate <= ? ORDER BY effDate DESC LIMIT 1"
     )
     .get(trimmedProd, saleRow.salesDate) as any;
-  const unitPrice = priceRow ? Number(priceRow.unitPrice || 0) : 0;
+  if (!priceRow) {
+    const err = new Error(`No active price found for product '${trimmedProd}' as of ${saleRow.salesDate}`);
+    (err as any).status = 400;
+    throw err;
+  }
+  const unitPrice = Number(priceRow.unitPrice || 0);
   const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
   const stamp = formatJobStamp('CREATED', actor);
 
@@ -3197,6 +3214,18 @@ export async function updateSaleDetail({
   const trimmedTrans = transNo.trim();
   const trimmedProd = prodCode.trim();
 
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot edit line items of an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
+
   const existing = db
     .prepare('SELECT * FROM SALESDETAIL WHERE transNo = ? AND prodCode = ?')
     .get(trimmedTrans, trimmedProd) as any;
@@ -3205,6 +3234,19 @@ export async function updateSaleDetail({
     (err as any).status = 404;
     throw err;
   }
+  if (existing.status === 'Inactive') {
+    const err = new Error('Cannot edit an inactive sale line item');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const priceRow = db
+    .prepare(
+      "SELECT unitPrice FROM PRICEHIST WHERE prodCode = ? AND status = 'Active' AND effDate <= ? ORDER BY effDate DESC LIMIT 1"
+    )
+    .get(trimmedProd, saleRow.salesDate) as any;
+  const unitPrice = priceRow ? Number(priceRow.unitPrice || 0) : 0;
+  const lineTotal = Math.round(quantity * unitPrice * 100) / 100;
 
   const stamp = formatJobStamp('EDITED', actor);
   db.prepare('UPDATE SALESDETAIL SET quantity = ?, stamp = ? WHERE transNo = ? AND prodCode = ?').run(
@@ -3218,6 +3260,8 @@ export async function updateSaleDetail({
     transNo: trimmedTrans,
     prodCode: trimmedProd,
     quantity,
+    unitPrice,
+    lineTotal,
     status: existing.status,
     stamp,
   };
@@ -3237,6 +3281,18 @@ export async function softDeleteSaleDetail({
 
   const trimmedTrans = transNo.trim();
   const trimmedProd = prodCode.trim();
+
+  const saleRow = db.prepare('SELECT transNo, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot delete line items of an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
 
   const existing = db
     .prepare('SELECT * FROM SALESDETAIL WHERE transNo = ? AND prodCode = ?')

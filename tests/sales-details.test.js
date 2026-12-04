@@ -184,3 +184,61 @@ test('Express HTTP integration: /api/sales/:transNo/details CRUD & RBAC', async 
   assert.equal(delRes.status, 200);
   assert.equal(delRes.body.status, 'Inactive');
 });
+
+test('Guards: Inactive sale/line item, missing PRICEHIST, and saledetail.view enforcement', async (t) => {
+  const originalGetPool = dbPool.getPool;
+  t.after(() => {
+    dbPool.getPool = originalGetPool;
+  });
+
+  let saleStatus = 'Inactive';
+  let detailStatus = 'Inactive';
+  let hasPrice = false;
+
+  dbPool.getPool = () => ({
+    query: async (sql) => {
+      if (sql.includes('FROM user_permission')) return { rows: [] };
+      if (sql.includes('FROM SALES WHERE')) return { rows: [{ transNo: 'TR000001', salesDate: '2026-01-15', status: saleStatus }] };
+      if (sql.includes('FROM PRODUCT WHERE')) return { rows: [{ prodCode: 'P001', description: 'Widget A', status: 'Active' }] };
+      if (sql.includes('SELECT 1 FROM SALESDETAIL')) return { rows: [] };
+      if (sql.includes('SELECT * FROM SALESDETAIL')) return { rows: [{ transNo: 'TR000001', prodCode: 'P001', quantity: 2, status: detailStatus }] };
+      if (sql.includes('FROM PRICEHIST')) return hasPrice ? { rows: [{ unitPrice: 50 }] } : { rows: [] };
+      return { rows: [] };
+    },
+  });
+
+  const admin = { userId: 1, role: 'Admin', email: 'admin@hope.local' };
+  const userNoView = { userId: 5, role: 'User', rights: ['sale.add'] };
+  const userWithView = { userId: 5, role: 'User', rights: ['saledetail.view'] };
+
+  // Missing saledetail.view -> 403
+  await assert.rejects(
+    () => salesService.listSaleDetails({ transNo: 'TR000001', requester: userNoView }),
+    (err) => err.status === 403
+  );
+
+  // User viewing Inactive sale -> 404
+  await assert.rejects(
+    () => salesService.listSaleDetails({ transNo: 'TR000001', requester: userWithView }),
+    (err) => err.status === 404
+  );
+
+  // Mutating Inactive sale -> 400
+  await assert.rejects(
+    () => salesService.addSaleDetail({ transNo: 'TR000001', data: { prodCode: 'P001', quantity: 1 }, requester: admin }),
+    (err) => err.status === 400
+  );
+
+  // Active sale, Inactive line item on PUT -> 400
+  saleStatus = 'Active';
+  await assert.rejects(
+    () => salesService.updateSaleDetail({ transNo: 'TR000001', prodCode: 'P001', data: { quantity: 3 }, requester: admin }),
+    (err) => err.status === 400
+  );
+
+  // Active sale, missing PRICEHIST on POST -> 400
+  await assert.rejects(
+    () => salesService.addSaleDetail({ transNo: 'TR000001', data: { prodCode: 'P001', quantity: 2 }, requester: admin }),
+    (err) => err.status === 400
+  );
+});

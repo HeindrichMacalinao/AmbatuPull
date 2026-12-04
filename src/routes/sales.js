@@ -23,7 +23,7 @@ router.get('/dropdowns/customers', getCustomerDropdown);
 router.get('/dropdowns/employees', getSalespersonDropdown);
 
 // Sale Line Items API (S4-DEV-02)
-router.get('/:transNo/details', getSaleDetails);
+router.get('/:transNo/details', requireRight('saledetail.view'), getSaleDetails);
 router.post('/:transNo/details', requireRight('saledetail.add'), addSaleDetail);
 router.put('/:transNo/details/:prodCode', requireRight('saledetail.edit'), updateSaleDetail);
 router.delete('/:transNo/details/:prodCode', requireRight('saledetail.delete'), deleteSaleDetail);
