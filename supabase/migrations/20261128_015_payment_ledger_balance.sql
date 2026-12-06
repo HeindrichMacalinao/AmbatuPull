@@ -95,10 +95,10 @@ BEFORE DELETE ON public."PAYMENT"
 FOR EACH ROW
 EXECUTE FUNCTION public.fn_prevent_payment_delete();
 
--- Enable RLS and enforce least-privilege access on PAYMENT
+-- Payment and customer balance data are server-only until authenticated
+-- access can be limited by an approved row-level authorization policy.
 ALTER TABLE public."PAYMENT" ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public."PAYMENT" FROM PUBLIC, anon;
-GRANT SELECT ON public."PAYMENT" TO authenticated;
+REVOKE ALL ON public."PAYMENT" FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON public."PAYMENT" TO service_role;
 
 DROP VIEW IF EXISTS public.v_sales_balance;
@@ -142,7 +142,7 @@ LEFT JOIN (
 ) p
     ON vs."transNo" = p."transNo";
 
-REVOKE ALL ON public.v_sales_balance FROM PUBLIC, anon;
-GRANT SELECT ON public.v_sales_balance TO authenticated, service_role;
+REVOKE ALL ON public.v_sales_balance FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.v_sales_balance TO service_role;
 
 COMMIT;
