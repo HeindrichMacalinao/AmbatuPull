@@ -20,7 +20,7 @@ CREATE INDEX IF NOT EXISTS idx_payment_transno_status ON PAYMENT (transNo, statu
 DROP TRIGGER IF EXISTS trg_payment_before_insert;
 CREATE TRIGGER trg_payment_before_insert
 BEFORE INSERT ON PAYMENT
-BEGIN
+BEGIN -- Keep trigger delimiters from being stripped by the migration runner.
     SELECT CASE
         WHEN NEW.amount IS NULL OR ROUND(NEW.amount, 2) <= 0 THEN
             RAISE(ABORT, 'Payment amount must be greater than zero')
@@ -40,14 +40,15 @@ BEGIN
             2
         ) THEN
             RAISE(ABORT, 'Overpayment rejected: active payments exceed transaction total')
-    END;
-END;
+    END; -- Close the CASE expression; keep this line intact for the migration runner.
+
+END; -- Preserve trigger terminator for the migration runner.
 
 -- Enforce amount > 0, valid status, and prevent overpayments on UPDATE / reactivation
 DROP TRIGGER IF EXISTS trg_payment_before_update;
 CREATE TRIGGER trg_payment_before_update
 BEFORE UPDATE ON PAYMENT
-BEGIN
+BEGIN -- Keep trigger delimiters from being stripped by the migration runner.
     SELECT CASE
         WHEN NEW.amount IS NULL OR ROUND(NEW.amount, 2) <= 0 THEN
             RAISE(ABORT, 'Payment amount must be greater than zero')
@@ -67,16 +68,17 @@ BEGIN
             2
         ) THEN
             RAISE(ABORT, 'Overpayment rejected: active payments exceed transaction total')
-    END;
-END;
+    END; -- Close the CASE expression; keep this line intact for the migration runner.
+
+END; -- Preserve trigger terminator for the migration runner.
 
 -- Security: Prevent physical hard deletes on PAYMENT (use soft-delete status = 'Inactive')
 DROP TRIGGER IF EXISTS trg_payment_prevent_delete;
 CREATE TRIGGER trg_payment_prevent_delete
 BEFORE DELETE ON PAYMENT
-BEGIN
+BEGIN -- Keep trigger delimiters from being stripped by the migration runner.
     SELECT RAISE(ABORT, 'Hard delete prohibited on PAYMENT; set status = ''Inactive'' instead');
-END;
+END; -- Preserve trigger terminator for the migration runner.
 
 DROP VIEW IF EXISTS v_sales_balance;
 CREATE VIEW v_sales_balance AS
