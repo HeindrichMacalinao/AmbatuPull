@@ -157,7 +157,7 @@ test('Express HTTP integration: POST /api/payments and GET /api/sales/:transNo/p
 
   const app = createApp();
   const adminHeaders = { 'x-user-id': '1', 'x-user-role': 'Admin', 'x-user-email': 'admin@hope.local' };
-  const userNoRight = { 'x-user-id': '5', 'x-user-role': 'User', 'x-user-rights': JSON.stringify(['sale.add']) };
+  const userNoRight = { 'x-user-id': '5', 'x-user-role': 'User', 'x-user-rights': JSON.stringify(['hr.view']) };
 
   const forbidden = await requestApp(app, {
     method: 'POST',

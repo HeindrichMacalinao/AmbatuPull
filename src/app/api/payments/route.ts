@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { recordPayment, getUserGrantedRights } from '@/lib/erp-db';
 
-async function assertPaymentRight(request: Request, rightCode: 'payment.add') {
+async function assertPaymentRight(request: Request, rightCode: 'sale.add') {
   const role = request.headers.get('x-user-role') || 'User';
   if (role === 'Admin' || role === 'Superadmin') return;
 
@@ -22,7 +22,7 @@ async function assertPaymentRight(request: Request, rightCode: 'payment.add') {
 
 export async function POST(request: Request) {
   try {
-    await assertPaymentRight(request, 'payment.add');
+    await assertPaymentRight(request, 'sale.add');
     let body: any;
     try {
       body = await request.json();
@@ -34,7 +34,8 @@ export async function POST(request: Request) {
     const transNo = typeof body?.transNo === 'string' ? body.transNo.trim() : '';
     const payDate = typeof body?.payDate === 'string' ? body.payDate.trim() : '';
     const rawAmount = body?.amount;
-    const amount = typeof rawAmount === 'boolean' ? NaN : Number(rawAmount);
+    const parsedAmount = typeof rawAmount === 'boolean' ? NaN : Number(rawAmount);
+    const amount = Number.isFinite(parsedAmount) ? Math.round(parsedAmount * 100) / 100 : NaN;
 
     if (!ORNo || ORNo.length > 10 || !transNo) {
       return NextResponse.json({ error: 'Valid ORNo (<=10 chars) and transNo are required' }, { status: 400 });

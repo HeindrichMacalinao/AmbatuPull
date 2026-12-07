@@ -8,6 +8,6 @@ const router = express.Router();
 router.use(authenticate);
 
 // Payment Recording API (S4-DEV-03)
-router.post('/', requireRight('payment.add'), recordPayment);
+router.post('/', requireRight('sale.add'), recordPayment);
 
 module.exports = router;

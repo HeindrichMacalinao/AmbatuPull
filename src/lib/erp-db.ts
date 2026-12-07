@@ -3041,6 +3041,11 @@ export async function getSaleDetails({
 }) {
   const db = getSqliteDb();
   const trimmedTrans = transNo.trim();
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
 
   const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
   if (!saleRow) {
@@ -3373,6 +3378,11 @@ export async function getSalePayments({
 }) {
   const db = getSqliteDb();
   const trimmedTrans = transNo.trim();
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
 
   const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
   if (!saleRow) {
@@ -3441,6 +3451,13 @@ export async function recordPayment({
   const trimmedOR = ORNo.trim();
   const trimmedTrans = transNo.trim();
   const trimmedDate = payDate.trim();
+  const roundedAmount = Math.round(amount * 100) / 100;
+
+  if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    const err = new Error('Payment amount must be a positive number (at least 0.01)');
+    (err as any).status = 400;
+    throw err;
+  }
 
   const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
   if (!saleRow) {
@@ -3464,8 +3481,8 @@ export async function recordPayment({
 
   const { totalAmount, totalPaid, remainingBalance } = getSqliteSaleBalance(db, trimmedTrans, saleRow.salesDate);
 
-  if (Math.round(amount * 100) > Math.round(remainingBalance * 100)) {
-    const err = new Error(`Payment amount (${amount}) exceeds remaining balance (${remainingBalance})`);
+  if (Math.round(roundedAmount * 100) > Math.round(remainingBalance * 100)) {
+    const err = new Error(`Payment amount (${roundedAmount}) exceeds remaining balance (${remainingBalance})`);
     (err as any).status = 400;
     throw err;
   }
@@ -3475,17 +3492,30 @@ export async function recordPayment({
   db.prepare(
     `INSERT INTO PAYMENT (ORNo, payDate, amount, transNo, status, stamp)
      VALUES (?, ?, ?, ?, 'Active', ?)`
-  ).run(trimmedOR, trimmedDate, amount, trimmedTrans, stamp);
+  ).run(trimmedOR, trimmedDate, roundedAmount, trimmedTrans, stamp);
+
+  try {
+    db.prepare(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details)
+       VALUES (?, 'CREATED', 'PAYMENT', ?, ?)`
+    ).run(
+      actor,
+      trimmedOR,
+      JSON.stringify({ ORNo: trimmedOR, transNo: trimmedTrans, payDate: trimmedDate, amount: roundedAmount, status: 'Active' })
+    );
+  } catch {
+    // Non-fatal if audit_log schema differs
+  }
 
   return {
     ORNo: trimmedOR,
     payDate: trimmedDate,
-    amount,
+    amount: roundedAmount,
     transNo: trimmedTrans,
     status: 'Active',
     stamp,
     totalAmount,
-    totalPaid: Math.round((totalPaid + amount) * 100) / 100,
-    remainingBalance: Math.round((remainingBalance - amount) * 100) / 100,
+    totalPaid: Math.round((totalPaid + roundedAmount) * 100) / 100,
+    remainingBalance: Math.round((remainingBalance - roundedAmount) * 100) / 100,
   };
 }

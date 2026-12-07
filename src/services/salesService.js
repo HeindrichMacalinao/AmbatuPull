@@ -790,12 +790,13 @@ async function listSalePayments({ transNo, requester, status } = {}) {
  */
 async function recordPayment({ data = {}, requester } = {}) {
   const pool = dbPool.getPool();
-  await assertSalesRight(pool, requester, 'payment.add');
+  await assertSalesRight(pool, requester, 'sale.add');
 
   const ORNo = typeof data.ORNo === 'string' ? data.ORNo.trim() : '';
   const transNo = typeof data.transNo === 'string' ? data.transNo.trim() : '';
   const payDate = typeof data.payDate === 'string' ? data.payDate.trim() : '';
-  const amount = typeof data.amount === 'boolean' ? NaN : Number(data.amount);
+  const rawAmount = typeof data.amount === 'boolean' ? NaN : Number(data.amount);
+  const amount = Number.isFinite(rawAmount) ? Math.round(rawAmount * 100) / 100 : NaN;
 
   if (!ORNo || ORNo.length > 10) {
     const err = new Error('Valid ORNo (<= 10 chars) is required');
@@ -810,7 +811,7 @@ async function recordPayment({ data = {}, requester } = {}) {
   }
 
   if (!Number.isFinite(amount) || amount <= 0) {
-    const err = new Error('Payment amount must be a positive number');
+    const err = new Error('Payment amount must be a positive number (at least 0.01)');
     err.status = 400;
     throw err;
   }
