@@ -683,6 +683,206 @@ async function softDeleteSaleDetail({ transNo, prodCode, requester } = {}) {
   };
 }
 
+/**
+ * Helper to compute totalAmount, totalPaid, and remainingBalance for a sale transaction.
+ */
+async function getSaleBalanceSummary(pool, transNo, salesDate) {
+  const totalRes = await pool.query(
+    `SELECT ROUND(COALESCE((
+       SELECT SUM(sd.quantity * COALESCE((
+         SELECT ph.unitPrice
+         FROM PRICEHIST ph
+         WHERE ph.prodCode = sd.prodCode
+           AND ph.status = 'Active'
+           AND ph.effDate <= $2
+         ORDER BY ph.effDate DESC
+         LIMIT 1
+       ), 0))
+       FROM SALESDETAIL sd
+       WHERE sd.transNo = $1 AND sd.status = 'Active'
+     ), 0), 2) AS totalAmount`,
+    [transNo, salesDate]
+  );
+
+  const paidRes = await pool.query(
+    `SELECT ROUND(COALESCE(SUM(amount), 0), 2) AS totalPaid
+     FROM PAYMENT
+     WHERE transNo = $1 AND status = 'Active'`,
+    [transNo]
+  );
+
+  const totalAmount = Number(totalRes.rows[0]?.totalAmount ?? totalRes.rows[0]?.totalamount ?? 0);
+  const totalPaid = Number(paidRes.rows[0]?.totalPaid ?? paidRes.rows[0]?.totalpaid ?? 0);
+  const remainingBalance = Math.round((totalAmount - totalPaid) * 100) / 100;
+
+  return { totalAmount, totalPaid, remainingBalance };
+}
+
+/**
+ * GET /api/sales/:transNo/payments (S4-DEV-03).
+ */
+async function listSalePayments({ transNo, requester, status } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesAccess(pool, requester);
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const isStandardUser = requester.role === 'User';
+  if (isStandardUser && saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
+
+  let query = 'SELECT ORNo, payDate, amount, transNo, status, stamp FROM PAYMENT WHERE transNo = $1';
+  if (isStandardUser) {
+    query += " AND status = 'Active'";
+  } else {
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus === 'inactive') {
+      query += " AND status = 'Inactive'";
+    } else if (normalizedStatus !== 'all') {
+      query += " AND status = 'Active'";
+    }
+  }
+  query += ' ORDER BY payDate DESC, ORNo DESC';
+
+  const { rows } = await pool.query(query, [trimmedTrans]);
+  const payments = rows.map((r) => {
+    const base = {
+      ORNo: r.ORNo ?? r.orno,
+      payDate: r.payDate ?? r.paydate,
+      amount: Number(r.amount ?? 0),
+      transNo: r.transNo ?? r.transno,
+    };
+    if (isStandardUser) return base;
+    return { ...base, status: r.status, stamp: r.stamp };
+  });
+
+  const balance = await getSaleBalanceSummary(pool, trimmedTrans, salesDate);
+
+  return {
+    transNo: trimmedTrans,
+    payments,
+    total: payments.length,
+    ...balance,
+  };
+}
+
+/**
+ * POST /api/payments (Record Payment) (§2.2, §4.2, S4-DEV-03).
+ */
+async function recordPayment({ data = {}, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'payment.add');
+
+  const ORNo = typeof data.ORNo === 'string' ? data.ORNo.trim() : '';
+  const transNo = typeof data.transNo === 'string' ? data.transNo.trim() : '';
+  const payDate = typeof data.payDate === 'string' ? data.payDate.trim() : '';
+  const amount = typeof data.amount === 'boolean' ? NaN : Number(data.amount);
+
+  if (!ORNo || ORNo.length > 10) {
+    const err = new Error('Valid ORNo (<= 10 chars) is required');
+    err.status = 400;
+    throw err;
+  }
+
+  if (!transNo || !isValidDateString(payDate)) {
+    const err = new Error('transNo and valid payDate (YYYY-MM-DD) are required');
+    err.status = 400;
+    throw err;
+  }
+
+  if (!Number.isFinite(amount) || amount <= 0) {
+    const err = new Error('Payment amount must be a positive number');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    transNo,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  if (saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Cannot record payment for an inactive sale');
+    err.status = 400;
+    throw err;
+  }
+
+  const dupRes = await pool.query('SELECT 1 FROM PAYMENT WHERE ORNo = $1', [ORNo]);
+  if (dupRes.rows.length > 0) {
+    const err = new Error(`Payment with ORNo '${ORNo}' already exists`);
+    err.status = 409;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
+  const { totalAmount, totalPaid, remainingBalance } = await getSaleBalanceSummary(pool, transNo, salesDate);
+
+  if (Math.round(amount * 100) > Math.round(remainingBalance * 100)) {
+    const err = new Error(
+      `Payment amount (${amount}) exceeds remaining balance (${remainingBalance})`
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  const stamp = formatAuditStamp('CREATED', requester);
+
+  await pool.query(
+    `INSERT INTO PAYMENT (ORNo, payDate, amount, transNo, status, stamp)
+     VALUES ($1, $2, $3, $4, 'Active', $5)`,
+    [ORNo, payDate, amount, transNo, stamp]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'CREATED', 'PAYMENT', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        ORNo,
+        JSON.stringify({ ORNo, transNo, payDate, amount, status: 'Active' }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    ORNo,
+    payDate,
+    amount,
+    transNo,
+    status: 'Active',
+    stamp,
+    totalAmount,
+    totalPaid: Math.round((totalPaid + amount) * 100) / 100,
+    remainingBalance: Math.round((remainingBalance - amount) * 100) / 100,
+  };
+}
+
 module.exports = {
   assertSalesAccess,
   assertSalesRight,
@@ -695,4 +895,6 @@ module.exports = {
   addSaleDetail,
   updateSaleDetail,
   softDeleteSaleDetail,
+  listSalePayments,
+  recordPayment,
 };
