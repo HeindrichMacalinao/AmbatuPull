@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { AppUser, RoleName } from "@/types/erp";
+import SaleDetailsModal from "@/components/SaleDetailsModal";
 
 type StatusFilter = "Active" | "Inactive" | "All";
 
@@ -564,28 +565,14 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
       )}
 
       {detailsSale && (
-        <Modal title={`Sale ${detailsSale.transNo}`} onClose={() => setDetailsSale(null)}>
-          <dl className="grid grid-cols-1 gap-4 px-5 py-5 sm:grid-cols-2">
-            {[
-              ["Transaction", detailsSale.transNo],
-              ["Sales Date", formatDate(detailsSale.salesDate)],
-              ["Customer", detailsSale.custName || detailsSale.customerName || detailsSale.custNo],
-              ["Employee", detailsSale.employeeName || detailsSale.employee || detailsSale.empNo],
-              ["Total", formatMoney(detailsSale.total)],
-              ...(isAdmin ? [["Status", detailsSale.status || "Active"], ["Stamp", detailsSale.stamp || "—"]] : []),
-            ].map(([label, value]) => (
-              <div key={label}>
-                <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">{label}</dt>
-                <dd className="mt-1 text-sm font-medium text-slate-800 dark:text-slate-100">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="flex justify-end border-t border-slate-200 px-5 py-4 dark:border-slate-700">
-            <button type="button" onClick={() => setDetailsSale(null)} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
-              Close
-            </button>
-          </div>
-        </Modal>
+        <SaleDetailsModal
+          sale={detailsSale}
+          role={role}
+          user={user}
+          onClose={() => setDetailsSale(null)}
+          onSuccess={(message) => showToast("success", message)}
+          onError={(message) => showToast("error", message)}
+        />
       )}
     </div>
   );
