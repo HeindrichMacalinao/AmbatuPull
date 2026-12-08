@@ -3041,6 +3041,11 @@ export async function getSaleDetails({
 }) {
   const db = getSqliteDb();
   const trimmedTrans = transNo.trim();
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
 
   const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
   if (!saleRow) {
@@ -3321,5 +3326,196 @@ export async function softDeleteSaleDetail({
     prodCode: trimmedProd,
     status: 'Inactive',
     stamp,
+  };
+}
+
+export interface PaymentRecord {
+  ORNo: string;
+  payDate: string;
+  amount: number;
+  transNo: string;
+  status?: string;
+  stamp?: string;
+}
+
+function getSqliteSaleBalance(db: any, transNo: string, salesDate: string) {
+  const totalRow = db
+    .prepare(
+      `SELECT ROUND(COALESCE((
+         SELECT SUM(sd.quantity * COALESCE((
+           SELECT ph.unitPrice
+           FROM PRICEHIST ph
+           WHERE ph.prodCode = sd.prodCode
+             AND ph.status = 'Active'
+             AND ph.effDate <= ?
+           ORDER BY ph.effDate DESC
+           LIMIT 1
+         ), 0))
+         FROM SALESDETAIL sd
+         WHERE sd.transNo = ? AND sd.status = 'Active'
+       ), 0), 2) AS totalAmount`
+    )
+    .get(salesDate, transNo) as any;
+
+  const paidRow = db
+    .prepare("SELECT ROUND(COALESCE(SUM(amount), 0), 2) AS totalPaid FROM PAYMENT WHERE transNo = ? AND status = 'Active'")
+    .get(transNo) as any;
+
+  const totalAmount = Number(totalRow?.totalAmount || 0);
+  const totalPaid = Number(paidRow?.totalPaid || 0);
+  const remainingBalance = Math.round((totalAmount - totalPaid) * 100) / 100;
+  return { totalAmount, totalPaid, remainingBalance };
+}
+
+export async function getSalePayments({
+  transNo,
+  status,
+  role = 'Admin',
+}: {
+  transNo: string;
+  status?: string;
+  role?: string;
+}) {
+  const db = getSqliteDb();
+  const trimmedTrans = transNo.trim();
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const isStandardUser = role === 'User';
+  if (isStandardUser && saleRow.status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  let query = 'SELECT ORNo, payDate, amount, transNo, status, stamp FROM PAYMENT WHERE transNo = ?';
+  if (isStandardUser) {
+    query += " AND status = 'Active'";
+  } else {
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    if (normalizedStatus === 'inactive') {
+      query += " AND status = 'Inactive'";
+    } else if (normalizedStatus !== 'all') {
+      query += " AND status = 'Active'";
+    }
+  }
+  query += ' ORDER BY payDate DESC, ORNo DESC';
+
+  const rows = db.prepare(query).all(trimmedTrans) as any[];
+  const payments: PaymentRecord[] = rows.map((r) => {
+    const base: PaymentRecord = {
+      ORNo: r.ORNo,
+      payDate: r.payDate,
+      amount: Number(r.amount || 0),
+      transNo: r.transNo,
+    };
+    if (isStandardUser) return base;
+    return { ...base, status: r.status, stamp: r.stamp };
+  });
+
+  const balance = getSqliteSaleBalance(db, trimmedTrans, saleRow.salesDate);
+  return {
+    transNo: trimmedTrans,
+    payments,
+    total: payments.length,
+    ...balance,
+  };
+}
+
+export async function recordPayment({
+  ORNo,
+  transNo,
+  payDate,
+  amount,
+  actor = 'system',
+}: {
+  ORNo: string;
+  transNo: string;
+  payDate: string;
+  amount: number;
+  actor?: string;
+}) {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedOR = ORNo.trim();
+  const trimmedTrans = transNo.trim();
+  const trimmedDate = payDate.trim();
+  const roundedAmount = Math.round(amount * 100) / 100;
+
+  if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    const err = new Error('Payment amount must be a positive number (at least 0.01)');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (saleRow.status === 'Inactive') {
+    const err = new Error('Cannot record payment for an inactive sale');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const dup = db.prepare('SELECT 1 FROM PAYMENT WHERE ORNo = ?').get(trimmedOR);
+  if (dup) {
+    const err = new Error(`Payment with ORNo '${trimmedOR}' already exists`);
+    (err as any).status = 409;
+    throw err;
+  }
+
+  const { totalAmount, totalPaid, remainingBalance } = getSqliteSaleBalance(db, trimmedTrans, saleRow.salesDate);
+
+  if (Math.round(roundedAmount * 100) > Math.round(remainingBalance * 100)) {
+    const err = new Error(`Payment amount (${roundedAmount}) exceeds remaining balance (${remainingBalance})`);
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const stamp = formatJobStamp('CREATED', actor);
+
+  db.prepare(
+    `INSERT INTO PAYMENT (ORNo, payDate, amount, transNo, status, stamp)
+     VALUES (?, ?, ?, ?, 'Active', ?)`
+  ).run(trimmedOR, trimmedDate, roundedAmount, trimmedTrans, stamp);
+
+  try {
+    db.prepare(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details)
+       VALUES (?, 'CREATED', 'PAYMENT', ?, ?)`
+    ).run(
+      actor,
+      trimmedOR,
+      JSON.stringify({ ORNo: trimmedOR, transNo: trimmedTrans, payDate: trimmedDate, amount: roundedAmount, status: 'Active' })
+    );
+  } catch {
+    // Non-fatal if audit_log schema differs
+  }
+
+  return {
+    ORNo: trimmedOR,
+    payDate: trimmedDate,
+    amount: roundedAmount,
+    transNo: trimmedTrans,
+    status: 'Active',
+    stamp,
+    totalAmount,
+    totalPaid: Math.round((totalPaid + roundedAmount) * 100) / 100,
+    remainingBalance: Math.round((remainingBalance - roundedAmount) * 100) / 100,
   };
 }
