@@ -10,6 +10,7 @@ const {
   addSaleDetail,
   updateSaleDetail,
   deleteSaleDetail,
+  getSalePayments,
 } = require('../controllers/salesController');
 const { authenticate, requireRight } = require('../middleware/authMiddleware');
 
@@ -27,5 +28,8 @@ router.get('/:transNo/details', requireRight('saledetail.view'), getSaleDetails)
 router.post('/:transNo/details', requireRight('saledetail.add'), addSaleDetail);
 router.put('/:transNo/details/:prodCode', requireRight('saledetail.edit'), updateSaleDetail);
 router.delete('/:transNo/details/:prodCode', requireRight('saledetail.delete'), deleteSaleDetail);
+
+// Sale Payments History API (S4-DEV-03)
+router.get('/:transNo/payments', getSalePayments);
 
 module.exports = router;

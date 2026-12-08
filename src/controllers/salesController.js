@@ -114,6 +114,35 @@ async function deleteSaleDetail(req, res, next) {
   }
 }
 
+async function getSalePayments(req, res, next) {
+  try {
+    const result = await salesService.listSalePayments({
+      transNo: req.params.transNo,
+      requester: req.user,
+      status: req.query.status,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function recordPayment(req, res, next) {
+  try {
+    const payment = await salesService.recordPayment({
+      data: req.body,
+      requester: req.user,
+    });
+    res.status(201).json({
+      message: 'Payment recorded successfully',
+      payment,
+      ...payment,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getSales,
   createSale,
@@ -123,4 +152,6 @@ module.exports = {
   addSaleDetail,
   updateSaleDetail,
   deleteSaleDetail,
+  getSalePayments,
+  recordPayment,
 };
