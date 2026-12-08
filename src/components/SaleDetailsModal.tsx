@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plus, RefreshCw, X } from "lucide-react";
 import type { AppUser, RoleName } from "@/types/erp";
+import PaymentModal from "@/components/PaymentModal";
 
 interface SaleRecord {
   transNo: string;
@@ -108,6 +109,14 @@ export default function SaleDetailsModal({
   const [editError, setEditError] = useState("");
   const [deleteRecord, setDeleteRecord] = useState<SaleDetailRecord | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [paymentSummary, setPaymentSummary] = useState({
+    totalAmount: 0,
+    totalPaid: 0,
+    remainingBalance: 0,
+  });
+  const [paymentsLoading, setPaymentsLoading] = useState(true);
+  const [paymentsError, setPaymentsError] = useState("");
 
   const loadDetails = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -138,6 +147,35 @@ export default function SaleDetailsModal({
     return () => controller.abort();
   }, [loadDetails]);
 
+  const loadPayments = useCallback(async (signal?: AbortSignal) => {
+    setPaymentsLoading(true);
+    setPaymentsError("");
+    try {
+      const response = await fetch(
+        `/api/sales/${encodeURIComponent(sale.transNo)}/payments`,
+        { headers: requestHeaders(role, user), signal }
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
+      setPaymentSummary({
+        totalAmount: Math.round(Number(data.totalAmount || 0) * 100) / 100,
+        totalPaid: Math.round(Number(data.totalPaid || 0) * 100) / 100,
+        remainingBalance: Math.round(Number(data.remainingBalance || 0) * 100) / 100,
+      });
+    } catch (caught: unknown) {
+      if (caught instanceof Error && caught.name === "AbortError") return;
+      setPaymentsError(caught instanceof Error ? caught.message : "Failed to load payment information");
+    } finally {
+      if (!signal?.aborted) setPaymentsLoading(false);
+    }
+  }, [role, sale.transNo, user]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadPayments(controller.signal);
+    return () => controller.abort();
+  }, [loadPayments]);
+
   useEffect(() => {
     if (role !== "User" || !user?.userId) {
       setRights([]);
@@ -163,7 +201,8 @@ export default function SaleDetailsModal({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submitting && !editSubmitting && !deleteSubmitting) {
-        if (addOpen) setAddOpen(false);
+        if (paymentOpen) setPaymentOpen(false);
+        else if (addOpen) setAddOpen(false);
         else if (editRecord) setEditRecord(null);
         else if (deleteRecord) setDeleteRecord(null);
         else onClose();
@@ -171,11 +210,12 @@ export default function SaleDetailsModal({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [addOpen, deleteRecord, deleteSubmitting, editRecord, editSubmitting, onClose, submitting]);
+  }, [addOpen, deleteRecord, deleteSubmitting, editRecord, editSubmitting, onClose, paymentOpen, submitting]);
 
   const canAdd = isAdmin || (!rightsError && (rights.includes("saledetail.add") || rights.includes("*")));
   const canEdit = isAdmin || (!rightsError && (rights.includes("saledetail.edit") || rights.includes("*")));
   const canDelete = isAdmin || (!rightsError && (rights.includes("saledetail.delete") || rights.includes("*")));
+  const canRecordPayment = isAdmin || (!rightsError && (rights.includes("sale.add") || rights.includes("*")));
 
   const transactionTotal = useMemo(
     () => details.reduce((sum, detail) => {
@@ -263,6 +303,7 @@ export default function SaleDetailsModal({
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
       setAddOpen(false);
       await loadDetails();
+      await loadPayments();
       onSuccess(data.message || "Sale line item added successfully.");
     } catch (caught: unknown) {
       const message = caught instanceof Error ? caught.message : "Failed to add sale line item.";
@@ -296,6 +337,7 @@ export default function SaleDetailsModal({
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
       setEditRecord(null);
       await loadDetails();
+      await loadPayments();
       onSuccess(data.message || "Sale line item updated successfully.");
     } catch (caught: unknown) {
       const message = caught instanceof Error ? caught.message : "Failed to update sale line item.";
@@ -318,6 +360,7 @@ export default function SaleDetailsModal({
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
       setDeleteRecord(null);
       await loadDetails();
+      await loadPayments();
       onSuccess(data.message || "Sale line item removed successfully.");
     } catch (caught: unknown) {
       const message = caught instanceof Error ? caught.message : "Failed to remove sale line item.";
@@ -355,6 +398,40 @@ export default function SaleDetailsModal({
             </div>
           ))}
         </dl>
+
+        <div className="border-t border-slate-200 px-5 py-4 dark:border-slate-700">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Payment Balance</h3>
+            {sale.status !== "Inactive" && canRecordPayment && (
+              <button
+                type="button"
+                onClick={() => setPaymentOpen(true)}
+                disabled={paymentsLoading || !!paymentsError}
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Plus className="h-3.5 w-3.5" /> Record Payment
+              </button>
+            )}
+          </div>
+          {paymentsError ? (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{paymentsError}</p>
+          ) : (
+            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[
+                ["Transaction Total", paymentSummary.totalAmount],
+                ["Paid to Date", paymentSummary.totalPaid],
+                ["Remaining Balance", paymentSummary.remainingBalance],
+              ].map(([label, value]) => (
+                <div key={String(label)} className="rounded-lg border border-slate-200 px-4 py-3 dark:border-slate-700">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">{label}</dt>
+                  <dd className="mt-1 text-base font-bold text-slate-900 dark:text-slate-100">
+                    {paymentsLoading ? "Loading…" : formatMoney(Number(value))}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
 
         <div className="border-t border-slate-200 px-5 py-4 dark:border-slate-700">
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -486,6 +563,21 @@ export default function SaleDetailsModal({
             <div className="flex justify-end gap-2 border-t px-5 py-4"><button type="button" onClick={() => setDeleteRecord(null)} disabled={deleteSubmitting} className="h-10 rounded-lg border px-4 text-sm font-semibold">Cancel</button><button type="button" onClick={() => void deleteLineItem()} disabled={deleteSubmitting} className="h-10 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white">{deleteSubmitting ? "Removing…" : "Remove"}</button></div>
           </div>
         </div>
+      )}
+
+      {paymentOpen && (
+        <PaymentModal
+          sale={sale}
+          role={role}
+          user={user}
+          onClose={() => setPaymentOpen(false)}
+          onSuccess={(message) => onSuccess(message)}
+          onError={(message) => onError(message)}
+          onRecorded={() => {
+            void loadDetails();
+            void loadPayments();
+          }}
+        />
       )}
     </div>
   );
