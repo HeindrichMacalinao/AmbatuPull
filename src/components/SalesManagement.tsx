@@ -569,9 +569,13 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
           sale={detailsSale}
           role={role}
           user={user}
-          onClose={() => setDetailsSale(null)}
+          onClose={() => {
+            setDetailsSale(null);
+            void loadSales();
+          }}
           onSuccess={(message) => showToast("success", message)}
           onError={(message) => showToast("error", message)}
+          onChanged={() => void loadSales()}
         />
       )}
     </div>

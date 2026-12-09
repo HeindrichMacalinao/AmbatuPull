@@ -1,21 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { X } from "lucide-react";
 import type { AppUser, RoleName } from "@/types/erp";
 
 interface SaleRecord {
   transNo: string;
   status?: "Active" | "Inactive";
-}
-
-interface PaymentRecord {
-  ORNo: string;
-  payDate: string;
-  amount: number;
-  transNo: string;
-  status?: "Active" | "Inactive";
-  stamp?: string;
 }
 
 interface PaymentModalProps {
@@ -26,6 +17,7 @@ interface PaymentModalProps {
   onSuccess: (message: string) => void;
   onError: (message: string) => void;
   onRecorded: () => void;
+  onSubmittingChange?: (submitting: boolean) => void;
 }
 
 function requestHeaders(role: RoleName, user: AppUser | null) {
@@ -50,8 +42,8 @@ export default function PaymentModal({
   onSuccess,
   onError,
   onRecorded,
+  onSubmittingChange,
 }: PaymentModalProps) {
-  const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [totalAmount, setTotalAmount] = useState(0);
   const [totalPaid, setTotalPaid] = useState(0);
   const [remainingBalance, setRemainingBalance] = useState(0);
@@ -74,7 +66,6 @@ export default function PaymentModal({
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
       if (!Array.isArray(data.payments)) throw new Error("The payment API returned an invalid response.");
-      setPayments(data.payments);
       setTotalAmount(Math.round(Number(data.totalAmount || 0) * 100) / 100);
       setTotalPaid(Math.round(Number(data.totalPaid || 0) * 100) / 100);
       setRemainingBalance(Math.round(Number(data.remainingBalance || 0) * 100) / 100);
@@ -101,20 +92,19 @@ export default function PaymentModal({
   }, [onClose, submitting]);
 
   const enteredAmount = Number(amount);
+  const enteredAmountCents = Number.isFinite(enteredAmount) ? Math.round(enteredAmount * 100) : 0;
   const enteredAmountValid =
     amount.trim() !== "" &&
     Number.isFinite(enteredAmount) &&
     enteredAmount > 0 &&
-    Math.abs(enteredAmount * 100 - Math.round(enteredAmount * 100)) < 0.000001 &&
-    enteredAmount <= remainingBalance;
+    enteredAmountCents > 0 &&
+    Math.abs(enteredAmount * 100 - enteredAmountCents) <= 0.000001 &&
+    enteredAmountCents <= Math.round(remainingBalance * 100);
   const projectedBalance = enteredAmountValid
     ? Math.round((remainingBalance - enteredAmount) * 100) / 100
     : remainingBalance;
 
-  const paymentAmountCents = useMemo(
-    () => (Number.isFinite(enteredAmount) ? Math.round(enteredAmount * 100) : 0),
-    [enteredAmount]
-  );
+  const paymentAmountCents = enteredAmountCents;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -134,6 +124,7 @@ export default function PaymentModal({
     if (Object.keys(errors).length || submitting) return;
 
     setSubmitting(true);
+    onSubmittingChange?.(true);
     try {
       const response = await fetch("/api/payments", {
         method: "POST",
@@ -148,7 +139,6 @@ export default function PaymentModal({
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
 
-      await loadPayments();
       onRecorded();
       onSuccess(data.message || "Payment recorded successfully.");
       onClose();
@@ -158,6 +148,7 @@ export default function PaymentModal({
       onError(message);
     } finally {
       setSubmitting(false);
+      onSubmittingChange?.(false);
     }
   };
 
