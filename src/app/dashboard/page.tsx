@@ -33,6 +33,7 @@ import CustomerManagement from '@/components/CustomerManagement';
 import ProductManagement from '@/components/ProductManagement';
 import HumanResourcesManagement from '@/components/HumanResourcesManagement';
 import SalesManagement from '@/components/SalesManagement';
+import ReportsManagement from '@/components/ReportsManagement';
 
 type DashboardTab =
   | 'overview'
@@ -679,41 +680,8 @@ export default function DashboardPage() {
 
           {/* TAB 7: REPORTS */}
           {activeTab === 'reports' && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <TrendingUp className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  Executive Business Intelligence &amp; Reporting Suite (§3.7)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Seven standard executive management reports with print and PDF exports
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {[
-                  { name: '1. Master Product List', desc: 'Alphabetical SKU inventory with current pricing' },
-                  { name: '2. Active Personnel Directory', desc: 'Current staff profiles and assigned departments' },
-                  { name: '3. Complete Staff Registry', desc: 'All active and soft-deleted employee records' },
-                  { name: '4. Top Revenue Clients', desc: 'Clients ranked by cumulative order values' },
-                  { name: '5. Best Selling Products', desc: 'Volume and gross margin ranking by SKU' },
-                  { name: '6. Sales Activity Breakdown', desc: 'Transactions grouped by date and status' },
-                  { name: '7. Career Timelines', desc: 'Staff job promotion and department movement' },
-                ].map((rep) => (
-                  <div
-                    key={rep.name}
-                    className="p-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs"
-                  >
-                    <div className="flex items-center gap-2 font-bold text-xs text-slate-900 dark:text-slate-100 mb-1">
-                      <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                      <span>{rep.name}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {rep.desc}
-                    </p>
-                  </div>
-                ))}
-              </div>
+            <div className="animate-in fade-in">
+              <ReportsManagement />
             </div>
           )}
 

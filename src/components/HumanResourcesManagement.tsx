@@ -54,14 +54,7 @@ export default function HumanResourcesManagement({
 
     setSessionLoading(true);
     setSessionError('');
-    const sessionRoleHeader = role === user.role ? role : user.role;
-
     fetch('/api/auth/session', {
-      headers: {
-        'x-user-role': sessionRoleHeader,
-        'x-user-id': String(user.userId),
-        'x-user-email': user.email,
-      },
       signal: controller.signal,
     })
       .then(async (response) => {
@@ -84,7 +77,7 @@ export default function HumanResourcesManagement({
       });
 
     return () => controller.abort();
-  }, [role, user?.userId, user?.email, user?.role]);
+  }, [user?.userId, user?.email, user?.role]);
 
   const isPrivileged = sessionRole === 'Admin' || sessionRole === 'Superadmin';
 
