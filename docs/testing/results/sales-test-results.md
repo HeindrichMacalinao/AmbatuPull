@@ -28,7 +28,7 @@ node --test --test-reporter=spec tests/sales.test.js tests/sales-header.test.js 
 |---|---|
 | Focused Sales header/detail/balance suites | Passed: 12 tests, 0 failures |
 | `npm test` on this Windows host | Blocked before Python verification or Node tests because the `python` command is unavailable. |
-| `npm test` in GitHub Actions | Pending CI verification for this branch. |
+| `npm test` in GitHub Actions `verify` (run `48573575204`) | Passed, including repository tests, Next.js build, schema/fixture validation, and migration checks. |
 | Live database/manual UI testing | Not run; integration coverage uses an isolated database-pool test double. |
 | `git diff --check` | Passed. |
 
