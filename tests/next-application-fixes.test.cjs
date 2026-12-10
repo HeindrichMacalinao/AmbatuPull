@@ -61,3 +61,12 @@ test('payment cleanup permits deactivation but still validates active payments',
   assert.match(migration, /Overpayment rejected: active payments exceed transaction total/);
   assert.doesNotMatch(migration, /DROP TRIGGER|DROP TABLE|DELETE FROM/);
 });
+
+test('Supabase migration normalizes the legacy receipt-number column without replacing data', () => {
+  const migration = read('supabase/migrations/20261210_021_normalize_payment_receipt_number_case.sql');
+  assert.match(migration, /column_name = 'ORNo'/);
+  assert.match(migration, /column_name = 'orNo'/);
+  assert.match(migration, /RENAME COLUMN "orNo" TO "ORNo"/);
+  assert.match(migration, /NOTIFY pgrst, 'reload schema'/);
+  assert.doesNotMatch(migration, /DROP TABLE|DELETE FROM/);
+});

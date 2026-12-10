@@ -53,11 +53,14 @@ been reviewed against the target project's schema and data.
 
 For the sale soft-delete flow, apply the reviewed migrations
 `20261210_019_crud_lifecycle_and_sale_numbers.sql` followed by
-`20261210_020_allow_payment_deactivation_for_inactive_sale.sql`. The latter
+`20261210_020_allow_payment_deactivation_for_inactive_sale.sql`, then
+`20261210_021_normalize_payment_receipt_number_case.sql`. Migration 021
+renames the legacy `PAYMENT."orNo"` field to `PAYMENT."ORNo"` in place when
+needed, preserving existing receipt data. Migration 020
 allows an existing payment to be deactivated even if its parent sale is already
 inactive; inserting or reactivating a payment still requires an active sale and
 continues to enforce the balance rules. Verify the table/column contract before
-applying either migration. Do not apply every file in `supabase/migrations/` to
+applying these migrations. Do not apply every file in `supabase/migrations/` to
 an existing project as a batch.
 
 ### Step 3: Copy API Credentials
