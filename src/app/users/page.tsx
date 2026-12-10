@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Users,
   Search,
@@ -26,6 +27,8 @@ function formatRegistrationTime(createdAt?: string | null) {
 }
 
 export default function UsersPage() {
+  const router = useRouter();
+  const [authorized, setAuthorized] = useState(false);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [provider, setProvider] = useState<string | null>(null);
@@ -50,8 +53,26 @@ export default function UsersPage() {
   const [userRights, setUserRights] = useState<string[]>([]);
   const [savingRights, setSavingRights] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/session', { cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !['Admin', 'Superadmin'].includes(data.user?.role)) {
+          router.replace('/dashboard');
+          return;
+        }
+        if (active) setAuthorized(true);
+      })
+      .catch(() => router.replace('/login'));
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
   // Load Users
   const fetchUsers = async () => {
+    if (!authorized) return;
     setLoading(true);
     try {
       const q = new URLSearchParams();
@@ -82,7 +103,7 @@ export default function UsersPage() {
 
   useEffect(() => {
     fetchUsers();
-  }, [search, roleFilter]);
+  }, [authorized, search, roleFilter]);
 
   // Handle Block / Unblock with Last-Superadmin Safeguard
   const handleToggleBlock = async (user: AppUser) => {
@@ -218,6 +239,10 @@ export default function UsersPage() {
     if (!groupedRights[r.moduleCode]) groupedRights[r.moduleCode] = [];
     groupedRights[r.moduleCode].push(r);
   });
+
+  if (!authorized) {
+    return <div role="status" className="p-8 text-center text-sm text-slate-500">Checking administrator access…</div>;
+  }
 
   // Calculate Status Tab counts (§3.3 & docs/ui/design-system.md)
   const totalCount = users.length;

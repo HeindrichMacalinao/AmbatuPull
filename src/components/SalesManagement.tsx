@@ -51,9 +51,20 @@ interface SaleDetail {
   status?: "Active" | "Inactive";
 }
 
+interface PaymentReceipt {
+  ORNo: string;
+  payDate: string;
+  amount: number;
+  transNo: string;
+  custNo?: string | null;
+  status?: "Active" | "Inactive";
+}
+
 interface SalesManagementProps {
   role: RoleName;
   user: AppUser | null;
+  view?: "orders" | "receipts";
+  onViewChange?: (view: "orders" | "receipts") => void;
 }
 
 function requestHeaders(role: RoleName, user: AppUser | null) {
@@ -169,11 +180,16 @@ function Modal({
   );
 }
 
-export default function SalesManagement({ role, user }: SalesManagementProps) {
+export default function SalesManagement({ role, user, view = "orders", onViewChange }: SalesManagementProps) {
   const isAdmin = role === "Admin" || role === "Superadmin";
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("Active");
   const [search, setSearch] = useState("");
   const [sales, setSales] = useState<SalesRecord[]>([]);
+  const [salesCounts, setSalesCounts] = useState<Record<StatusFilter, number>>({
+    Active: 0,
+    Inactive: 0,
+    All: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [newSaleOpen, setNewSaleOpen] = useState(false);
@@ -183,6 +199,8 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
   const [lookupsLoading, setLookupsLoading] = useState(false);
   const [lookupsError, setLookupsError] = useState("");
   const [salesDate, setSalesDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [transactionNumber, setTransactionNumber] = useState("");
+  const [transactionNumberLoading, setTransactionNumberLoading] = useState(false);
   const [custNo, setCustNo] = useState("");
   const [empNo, setEmpNo] = useState("");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -197,6 +215,9 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
   const [saleDetails, setSaleDetails] = useState<SaleDetail[]>([]);
   const [saleDetailsLoading, setSaleDetailsLoading] = useState(false);
   const [saleDetailsError, setSaleDetailsError] = useState("");
+  const [receipts, setReceipts] = useState<PaymentReceipt[]>([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [receiptsError, setReceiptsError] = useState("");
 
   const showToast = useCallback((type: "success" | "error", message: string) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -294,6 +315,15 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
       const records = data.sales ?? data.records;
       if (!Array.isArray(records)) throw new Error("The sales API returned an invalid response.");
       setSales(records);
+      if (data.counts) {
+        setSalesCounts({
+          Active: Number(data.counts.active) || 0,
+          Inactive: Number(data.counts.inactive) || 0,
+          All: Number(data.counts.all) || 0,
+        });
+      } else {
+        setSalesCounts({ Active: records.length, Inactive: 0, All: records.length });
+      }
     } catch (caught: unknown) {
       if (caught instanceof Error && caught.name === "AbortError") return;
       setSales([]);
@@ -308,6 +338,29 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
     void loadSales(controller.signal);
     return () => controller.abort();
   }, [loadSales]);
+
+  useEffect(() => {
+    if (view !== "receipts") return;
+    const controller = new AbortController();
+    setReceiptsLoading(true);
+    setReceiptsError("");
+    fetch("/api/payments", { headers: requestHeaders(role, user), signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Failed to load receipts");
+        if (!Array.isArray(data.payments)) throw new Error("The receipts API returned an invalid response.");
+        setReceipts(data.payments);
+      })
+      .catch((caught: unknown) => {
+        if (caught instanceof Error && caught.name === "AbortError") return;
+        setReceipts([]);
+        setReceiptsError(caught instanceof Error ? caught.message : "Failed to load receipts");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setReceiptsLoading(false);
+      });
+    return () => controller.abort();
+  }, [role, user, view]);
 
   const loadSaleDetails = useCallback(async (transNo: string, signal?: AbortSignal) => {
     setSaleDetailsLoading(true);
@@ -395,8 +448,24 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
     setSalesDate(new Date().toISOString().slice(0, 10));
     setCustNo("");
     setEmpNo("");
+    setTransactionNumber("");
     setFormErrors({});
     setNewSaleOpen(true);
+    setTransactionNumberLoading(true);
+    fetch("/api/sales/next-number", {
+      method: "POST",
+      headers: requestHeaders(role, user),
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Failed to reserve transaction number");
+        setTransactionNumber(data.transNo);
+      })
+      .catch((caught: unknown) => {
+        const message = caught instanceof Error ? caught.message : "Failed to reserve transaction number";
+        setFormErrors({ server: message });
+      })
+      .finally(() => setTransactionNumberLoading(false));
     void loadLookups();
   };
 
@@ -423,7 +492,7 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
           "Content-Type": "application/json",
           ...requestHeaders(role, user),
         },
-        body: JSON.stringify({ salesDate, custNo, empNo }),
+        body: JSON.stringify({ salesDate, custNo, empNo, transNo: transactionNumber }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || data.message || `Request failed (${response.status})`);
@@ -460,17 +529,37 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
     });
   }, [sales, search]);
 
-  const counts = useMemo<Record<StatusFilter, number>>(() => ({
-    Active: sales.filter((sale) => (sale.status || "Active") === "Active").length,
-    Inactive: sales.filter((sale) => sale.status === "Inactive").length,
-    All: sales.length,
-  }), [sales]);
-
   const inputClass = (hasError?: string) => `h-10 w-full rounded-lg border px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 dark:bg-slate-800 dark:text-slate-100 ${
     hasError
       ? "border-rose-400 focus:border-rose-500 focus:ring-rose-500/20"
       : "border-slate-300 focus:border-blue-600 focus:ring-blue-500/20 dark:border-slate-700"
   } disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500`;
+
+  if (view === "receipts") {
+    return (
+      <section className="space-y-5" aria-labelledby="receipts-title">
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 id="receipts-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">Total Receipts</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400">Payment records for sales transactions.</p>
+            </div>
+            <button type="button" onClick={() => onViewChange?.("orders")} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Sales Orders</button>
+          </div>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          {receiptsError ? <p role="alert" className="p-5 text-sm text-rose-700 dark:text-rose-300">{receiptsError}</p> : (
+            <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
+              <thead className="bg-slate-50 dark:bg-slate-800/60"><tr>{["RECEIPT NO", "PAYMENT DATE", "TRANSACTION", "CUSTOMER", "AMOUNT", ...(isAdmin ? ["STATUS"] : [])].map((heading) => <th key={heading} className="whitespace-nowrap px-4 py-3 text-left text-xs font-bold uppercase text-slate-500 dark:text-slate-400">{heading}</th>)}</tr></thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {receiptsLoading ? <tr><td colSpan={isAdmin ? 6 : 5} className="px-4 py-8 text-center text-slate-500">Loading receipts…</td></tr> : receipts.length === 0 ? <tr><td colSpan={isAdmin ? 6 : 5} className="px-4 py-8 text-center text-slate-500">No receipts found.</td></tr> : receipts.map((receipt) => <tr key={receipt.ORNo} className={receipt.status === "Inactive" ? "bg-slate-100 dark:bg-slate-800/70" : ""}><td className="px-4 py-3 font-mono">{receipt.ORNo}</td><td className="px-4 py-3">{formatDate(receipt.payDate)}</td><td className="px-4 py-3 font-mono">{receipt.transNo}</td><td className="px-4 py-3">{receipt.custNo || "—"}</td><td className="px-4 py-3 font-semibold">{formatMoney(receipt.amount)}</td>{isAdmin && <td className="px-4 py-3">{receipt.status || "Active"}</td>}</tr>)}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -508,21 +597,24 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
               Transaction headers, customers, employees, and sales totals
             </p>
           </div>
-          {canAddSale && (
-            <button
-              type="button"
-              onClick={openNewSale}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500"
-            >
-              <Plus className="h-4 w-4" />
-              New Sale
-            </button>
-          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => onViewChange?.("receipts")} className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Total Receipts</button>
+            {canAddSale && (
+              <button
+                type="button"
+                onClick={openNewSale}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <Plus className="h-4 w-4" />
+                New Sale
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           {isAdmin ? (
-            <StatusTabs value={statusFilter} counts={counts} onChange={setStatusFilter} />
+            <StatusTabs value={statusFilter} counts={salesCounts} onChange={setStatusFilter} />
           ) : (
             <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">Active Sales</div>
           )}
@@ -665,8 +757,8 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
                 <label htmlFor="transNo" className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-200">
                   Transaction Number
                 </label>
-                <input id="transNo" value="Generated by backend" readOnly disabled className={inputClass()} />
-                <p className="mt-1 text-xs text-slate-500">This interface does not assign transaction numbers.</p>
+                <input id="transNo" value={transactionNumberLoading ? "Reserving..." : transactionNumber || "Unavailable"} readOnly disabled className={inputClass()} />
+                <p className="mt-1 text-xs text-slate-500">Transaction number reserved when this form opens.</p>
               </div>
               <div>
                 <label htmlFor="salesDate" className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -710,7 +802,7 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
               <button type="button" onClick={closeNewSale} disabled={submitting} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
                 Cancel
               </button>
-              <button type="submit" disabled={submitting || lookupsLoading} className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+              <button type="submit" disabled={submitting || lookupsLoading || transactionNumberLoading || !transactionNumber} className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
                 {submitting ? "Creating..." : "Create Sale"}
               </button>
             </div>

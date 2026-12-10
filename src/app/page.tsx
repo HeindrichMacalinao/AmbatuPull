@@ -113,7 +113,7 @@ export default function HomePage() {
             <div className="flex items-center justify-between mb-1">
               <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">User Management &amp; Security</h3>
               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                Sprint 1 (Active)
+                Core Module Delivered
               </span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mb-2 leading-relaxed">

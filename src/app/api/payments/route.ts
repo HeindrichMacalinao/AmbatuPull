@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { recordPayment, getUserGrantedRights } from '@/lib/erp-db';
+import { getAllPayments, recordPayment, getUserGrantedRights } from '@/lib/erp-db';
 
 async function assertPaymentRight(request: Request, rightCode: 'sale.add') {
   const role = request.headers.get('x-user-role') || 'User';
@@ -17,6 +17,28 @@ async function assertPaymentRight(request: Request, rightCode: 'sale.add') {
   const rights = await getUserGrantedRights(userId);
   if (!rights.includes(rightCode) && !rights.includes('*')) {
     throw Object.assign(new Error(`Forbidden: missing required permission '${rightCode}'`), { status: 403 });
+  }
+}
+
+export async function GET(request: Request) {
+  try {
+    const role = request.headers.get('x-user-role') || 'User';
+    if (role === 'User') {
+      const userId = Number(request.headers.get('x-user-id'));
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return NextResponse.json({ error: 'Unauthorized: user identity is required' }, { status: 401 });
+      }
+      const rights = await getUserGrantedRights(userId);
+      if (!rights.some((right) => right.startsWith('sale.') || right.startsWith('saledetail.') || right === '*')) {
+        return NextResponse.json({ error: 'Forbidden: Sales module access required' }, { status: 403 });
+      }
+    }
+    const result = await getAllPayments({ role });
+    return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to retrieve receipts';
+    console.error('[API GET /api/payments] error:', error);
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 

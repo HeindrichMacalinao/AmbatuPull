@@ -262,6 +262,9 @@ def verify_node_runner() -> None:
             assert db.execute(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_%'"
             ).fetchone()[0] >= len(TRIGGERS)
+            setup_fixture(db)
+            db.execute("UPDATE SALES SET status='Inactive',stamp='DELETED TEST' WHERE transNo='S5-S1'")
+            db.execute("UPDATE CUSTOMER SET status='Inactive',stamp='DELETED TEST' WHERE custNo='S5-C1'")
             check_integrity(db)
         finally:
             db.close()
@@ -270,7 +273,7 @@ def verify_node_runner() -> None:
         db = sqlite3.connect(database)
         try:
             db.execute('PRAGMA foreign_keys=ON')
-            assert not db.execute(
+            assert db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
                 ('trg_sales_status_transition',),
             ).fetchone()

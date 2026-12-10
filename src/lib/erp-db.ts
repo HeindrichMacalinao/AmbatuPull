@@ -1395,11 +1395,13 @@ export async function createProduct({
 
 export async function updateProduct({
   prodCode,
+  newProdCode,
   description,
   unit,
   actor = 'system',
 }: {
   prodCode: string;
+  newProdCode?: string;
   description?: string;
   unit?: string;
   actor?: string;
@@ -1408,14 +1410,23 @@ export async function updateProduct({
     const db = getSqliteDb();
     const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
     if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    const updatedCode = newProdCode?.trim() || prodCode;
     const newDescription = description !== undefined ? description : existing.description;
     const newUnit = unit !== undefined ? unit : existing.unit;
     const stamp = formatJobStamp('EDITED', actor);
-    db.prepare('UPDATE PRODUCT SET description = ?, unit = ?, stamp = ? WHERE prodCode = ?')
-      .run(newDescription, newUnit, stamp, prodCode);
-    return { prodCode, description: newDescription, unit: newUnit, currentPrice: null, status: existing.status, stamp };
+    try {
+      db.prepare('UPDATE PRODUCT SET prodCode = ?, description = ?, unit = ?, stamp = ? WHERE prodCode = ?')
+        .run(updatedCode, newDescription, newUnit, stamp, prodCode);
+    } catch (error: any) {
+      if (String(error.message).includes('UNIQUE constraint failed')) {
+        throw Object.assign(new Error(`Product with code '${updatedCode}' already exists`), { status: 409 });
+      }
+      throw error;
+    }
+    return { prodCode: updatedCode, description: newDescription, unit: newUnit, currentPrice: null, status: existing.status, stamp };
   }
   const patch: Record<string, unknown> = { stamp: formatJobStamp('EDITED', actor) };
+  if (newProdCode !== undefined) patch.prodcode = newProdCode.trim();
   if (description !== undefined) patch.description = description;
   if (unit !== undefined) patch.unit = unit;
   const { data, error } = await requireSupabaseClient()
@@ -3595,7 +3606,7 @@ export async function getSales({
     }
     const sales = (salesRows || []).map((row: any) => {
       const empName = employeeNames.get(row.empno) ?? null;
-      const totalAmount = row.is_deleted ? 0 : Math.round((totals.get(row.transno) || 0) * 100) / 100;
+      const totalAmount = Math.round((totals.get(row.transno) || 0) * 100) / 100;
       const base = {
         transNo: row.transno,
         salesDate: row.salesdate,
@@ -3676,7 +3687,7 @@ export async function getSales({
   const rows = db.prepare(query).all(...params) as any[];
   const sales: SaleRecord[] = rows.map((r) => {
     const empName = [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null;
-    const totalVal = r.status === 'Inactive' ? 0 : Number(r.totalAmount || 0);
+    const totalVal = Number(r.totalAmount || 0);
     const base: SaleRecord = {
       transNo: r.transNo,
       salesDate: r.salesDate,
@@ -3711,15 +3722,33 @@ export async function getSales({
   };
 }
 
+export async function getNextSaleTransactionNumber(): Promise<string> {
+  if (isSupabaseConfigured()) {
+    const { data, error } = await requireSupabaseClient().rpc('next_sales_transno');
+    if (error) throw new Error(`Transaction number reservation failed: ${error.message}`);
+    if (typeof data !== 'string' || !/^TR\d{6,}$/.test(data)) {
+      throw new Error('Transaction number reservation returned an invalid value.');
+    }
+    return data;
+  }
+  const latestRow = getSqliteDb().prepare('SELECT transNo FROM SALES ORDER BY transNo DESC LIMIT 1').get() as any;
+  const match = latestRow?.transNo ? String(latestRow.transNo).match(/^([A-Za-z-]+?)(\d+)$/) : null;
+  return match
+    ? `${match[1]}${String(Number(match[2]) + 1).padStart(match[2].length, '0')}`
+    : 'TR000001';
+}
+
 export async function createSale({
   salesDate,
   custNo,
   empNo,
+  transNo: requestedTransNo,
   actor = 'system',
 }: {
   salesDate: string;
   custNo: string;
   empNo: string;
+  transNo?: string;
   actor?: string;
 }): Promise<SaleRecord> {
   if (isSupabaseConfigured()) {
@@ -3743,18 +3772,12 @@ export async function createSale({
     const stamp = formatJobStamp('CREATED', actor);
     let data: any = null;
     let insertError: any = null;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const { data: latest, error: latestError } = await supabase
-        .from('sales')
-        .select('transno')
-        .order('transno', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (latestError) throw new Error(latestError.message);
-      let transNo = 'TR000001';
-      const match = latest?.transno ? String(latest.transno).match(/^([A-Za-z-]+?)(\d+)$/) : null;
-      if (match) transNo = `${match[1]}${String(Number(match[2]) + 1).padStart(match[2].length, '0')}`;
-
+    const reservedTransNo = requestedTransNo || await getNextSaleTransactionNumber();
+    if (!/^TR\d{6,}$/.test(reservedTransNo)) {
+      throw Object.assign(new Error('Invalid transaction number'), { status: 400 });
+    }
+    for (let attempt = 0; attempt < (requestedTransNo ? 1 : 5); attempt++) {
+      const transNo = attempt === 0 ? reservedTransNo : await getNextSaleTransactionNumber();
       const result = await supabase
         .from('sales')
         .insert({
@@ -3804,15 +3827,7 @@ export async function createSale({
     throw err;
   }
 
-  const latestRow = db.prepare('SELECT transNo FROM SALES ORDER BY transNo DESC LIMIT 1').get() as any;
-  let transNo = 'TR000001';
-  if (latestRow?.transNo) {
-    const match = String(latestRow.transNo).match(/^([A-Za-z-]+?)(\d+)$/);
-    if (match) {
-      const nextNum = parseInt(match[2], 10) + 1;
-      transNo = `${match[1]}${String(nextNum).padStart(match[2].length, '0')}`;
-    }
-  }
+  const transNo = requestedTransNo || await getNextSaleTransactionNumber();
 
   const stamp = formatJobStamp('CREATED', actor);
 
@@ -4448,6 +4463,61 @@ export async function getSalePayments({
     total: payments.length,
     ...balance,
   };
+}
+
+export async function getAllPayments({ role = 'Admin' }: { role?: string } = {}) {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const [{ data: paymentRows, error: paymentError }, { data: salesRows, error: salesError }] =
+      await Promise.all([
+        supabase
+          .from('PAYMENT')
+          .select('ORNo, payDate, amount, transNo, status, stamp')
+          .order('payDate', { ascending: false }),
+        supabase.from('sales').select('transno, custno, is_deleted'),
+      ]);
+    if (paymentError) throw new Error(`Payment lookup failed: ${paymentError.message}`);
+    if (salesError) throw new Error(`Sales lookup failed: ${salesError.message}`);
+    const sales = new Map((salesRows || []).map((sale: any) => [sale.transno, sale]));
+    const payments = (paymentRows || [])
+      .filter((payment: any) => {
+        const sale: any = sales.get(payment.transNo);
+        return role !== 'User' || (payment.status === 'Active' && sale && !sale.is_deleted);
+      })
+      .map((payment: any) => {
+        const sale: any = sales.get(payment.transNo);
+        return {
+          ORNo: payment.ORNo,
+          payDate: payment.payDate,
+          amount: Number(payment.amount),
+          transNo: payment.transNo,
+          custNo: sale?.custno ?? null,
+          status: payment.status,
+          stamp: payment.stamp,
+        };
+      });
+    return { payments, total: payments.length };
+  }
+
+  const db = getSqliteDb();
+  const rows = db.prepare(`
+    SELECT p.ORNo, p.payDate, p.amount, p.transNo, p.status, p.stamp, s.custNo, s.status AS saleStatus
+    FROM PAYMENT p
+    LEFT JOIN SALES s ON s.transNo = p.transNo
+    ORDER BY p.payDate DESC, p.ORNo DESC
+  `).all() as any[];
+  const payments = rows
+    .filter((row) => role !== 'User' || (row.status === 'Active' && row.saleStatus === 'Active'))
+    .map((row) => ({
+      ORNo: row.ORNo,
+      payDate: row.payDate,
+      amount: Number(row.amount),
+      transNo: row.transNo,
+      custNo: row.custNo ?? null,
+      status: row.status,
+      stamp: row.stamp,
+    }));
+  return { payments, total: payments.length };
 }
 
 export async function recordPayment({
@@ -5499,12 +5569,15 @@ export async function softDeleteSale({
   if (isSupabaseConfigured()) {
     const trans = typeof transNo === 'string' ? transNo.trim() : '';
     if (!trans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
-    const data = await setSupabaseDeletedState('sales', { transno: trans }, true, actor);
+    const { data, error } = await requireSupabaseClient().rpc('soft_delete_sale', {
+      p_transno: trans,
+      p_stamp: formatJobStamp('DELETED', actor),
+    });
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
     return {
       transNo: trans,
       status: 'Inactive',
-      total: 0,
-      totalAmount: 0,
       stamp: data.stamp,
     };
   }
@@ -5532,10 +5605,17 @@ export async function softDeleteSale({
   }
 
   const stamp = formatJobStamp('DELETED', actor);
-  db.prepare("UPDATE SALES SET status = 'Inactive', stamp = ? WHERE transNo = ?").run(
-    stamp,
-    trimmedTrans
-  );
+  db.exec('BEGIN TRANSACTION;');
+  try {
+    db.prepare("UPDATE PAYMENT SET status = 'Inactive', stamp = ? WHERE transNo = ? AND status = 'Active'")
+      .run(stamp, trimmedTrans);
+    db.prepare("UPDATE SALES SET status = 'Inactive', stamp = ? WHERE transNo = ?")
+      .run(stamp, trimmedTrans);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
 
   return {
     transNo: trimmedTrans,
@@ -5577,7 +5657,12 @@ export async function restoreSale({
     if (!employee || employee.is_deleted || employee.sepdate) {
       throw Object.assign(new Error('Cannot restore sale: referenced employee is inactive or missing'), { status: 409 });
     }
-    const data = await setSupabaseDeletedState('sales', { transno: trans }, false, actor);
+    const { data, error } = await supabase.rpc('restore_sale', {
+      p_transno: trans,
+      p_stamp: formatJobStamp('EDITED', actor),
+    });
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
     return { transNo: trans, status: 'Active', stamp: data.stamp };
   }
   const db = getSqliteDb();
@@ -5604,10 +5689,17 @@ export async function restoreSale({
   }
 
   const stamp = formatJobStamp('EDITED', actor);
-  db.prepare("UPDATE SALES SET status = 'Active', stamp = ? WHERE transNo = ?").run(
-    stamp,
-    trimmedTrans
-  );
+  db.exec('BEGIN TRANSACTION;');
+  try {
+    db.prepare("UPDATE SALES SET status = 'Active', stamp = ? WHERE transNo = ?")
+      .run(stamp, trimmedTrans);
+    db.prepare("UPDATE PAYMENT SET status = 'Active', stamp = ? WHERE transNo = ? AND status = 'Inactive' AND stamp = ?")
+      .run(stamp, trimmedTrans, existing.stamp);
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
 
   return {
     transNo: trimmedTrans,
