@@ -5,6 +5,8 @@ DROP FUNCTION IF EXISTS public.fn_query_audit_logs(text, text, text, timestamptz
 DROP VIEW IF EXISTS public.v_audit_log_viewer;
 DROP POLICY IF EXISTS p_audit_log_service_insert ON public.audit_log;
 DROP POLICY IF EXISTS p_audit_log_superadmin_select ON public.audit_log;
+ALTER TABLE public.audit_log NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_log DISABLE ROW LEVEL SECURITY;
 DROP FUNCTION IF EXISTS public.fn_is_superadmin();
 DROP TRIGGER IF EXISTS trg_audit_log_immutable ON public.audit_log;
 DROP FUNCTION IF EXISTS public.fn_audit_log_immutable();
