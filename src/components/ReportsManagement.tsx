@@ -134,11 +134,11 @@ export default function ReportsManagement() {
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [employees, setEmployees] = useState<ReportRow[]>([]);
   const [selectedEmployee, setSelectedEmployee] = useState('');
-  const [fromDate, setFromDate] = useState(today);
+  const [fromDate, setFromDate] = useState('2010-01-01');
   const [toDate, setToDate] = useState(today);
   const [topN, setTopN] = useState('10');
   const [appliedFilters, setAppliedFilters] = useState({
-    from: today,
+    from: '2010-01-01',
     to: today,
     topN: '10',
   });
