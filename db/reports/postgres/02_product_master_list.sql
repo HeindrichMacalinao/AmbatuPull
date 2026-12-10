@@ -2,19 +2,20 @@
 -- Bind $1=as_of_date (DATE), supplied in the application's business timezone.
 -- Current price = latest Active PRICEHIST row with effDate <= $1; future prices ignored.
 SELECT
-    p."prodCode", p."description", p."unit", p."status" AS "productStatus",
-    ph."unitPrice" AS "currentUnitPrice", ph."effDate" AS "currentPriceEffDate",
-    (ph."prodCode" IS NOT NULL) AS "hasCurrentPrice"
-FROM public."PRODUCT" p
+    p.prodcode AS "prodCode", p.description, p.unit,
+    'Active' AS "productStatus",
+    ph.unitprice AS "currentUnitPrice", ph.effdate AS "currentPriceEffDate",
+    (ph.prodcode IS NOT NULL) AS "hasCurrentPrice"
+FROM public.product p
 LEFT JOIN LATERAL (
-    SELECT h."prodCode", h."unitPrice", h."effDate"
-    FROM public."PRICEHIST" h
-    WHERE h."prodCode" = p."prodCode"
-      AND h."status" = 'Active'
-      AND h."effDate" <= $1::date
-    ORDER BY h."effDate" DESC
+    SELECT h.prodcode, h.unitprice, h.effdate
+    FROM public.pricehist h
+    WHERE h.prodcode = p.prodcode
+      AND NOT COALESCE(h.is_deleted, false)
+      AND h.effdate <= $1::date
+    ORDER BY h.effdate DESC
     LIMIT 1
 ) ph ON TRUE
-WHERE p."status" = 'Active'
+WHERE NOT COALESCE(p.is_deleted, false)
   AND $1::date IS NOT NULL
-ORDER BY p."description" ASC, p."prodCode" ASC;
+ORDER BY p.description ASC, p.prodcode ASC;

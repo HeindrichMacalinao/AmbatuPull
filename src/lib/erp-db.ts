@@ -3542,31 +3542,31 @@ export async function getProductMasterReport() {
     const [{ data: products, error: prodErr }, { data: prices, error: priceErr }] = await Promise.all([
       supabase
         .from('product')
-        .select('prodCode, description, unit')
-        .eq('status', 'Active')
-        .order('prodCode', { ascending: true }),
+        .select('prodcode, description, unit')
+        .eq('is_deleted', false)
+        .order('prodcode', { ascending: true }),
       supabase
         .from('pricehist')
-        .select('prodCode, unitPrice, effDate')
-        .eq('status', 'Active')
-        .lte('effDate', today)
-        .order('effDate', { ascending: false }),
+        .select('prodcode, unitprice, effdate')
+        .eq('is_deleted', false)
+        .lte('effdate', today)
+        .order('effdate', { ascending: false }),
     ]);
     if (prodErr) throw new Error(prodErr.message);
     if (priceErr) throw new Error(priceErr.message);
 
     const latestPriceByProd = new Map<string, number>();
     for (const p of prices || []) {
-      if (!latestPriceByProd.has(p.prodCode)) {
-        latestPriceByProd.set(p.prodCode, Number(p.unitPrice));
+      if (!latestPriceByProd.has(p.prodcode)) {
+        latestPriceByProd.set(p.prodcode, Number(p.unitprice));
       }
     }
 
     const items = (products || []).map((r: any) => ({
-      prodCode: r.prodCode,
+      prodCode: r.prodcode,
       description: r.description ?? null,
       unit: r.unit ?? null,
-      currentPrice: latestPriceByProd.has(r.prodCode) ? latestPriceByProd.get(r.prodCode)! : null,
+      currentPrice: latestPriceByProd.has(r.prodcode) ? latestPriceByProd.get(r.prodcode)! : null,
     }));
 
     return {
@@ -3616,21 +3616,21 @@ export async function getActiveEmployeesReport() {
     const supabase = getAdminClient();
     const { data, error } = await supabase
       .from('employee')
-      .select('empNo, lastName, firstName, hireDate, sepDate')
-      .eq('status', 'Active')
-      .order('lastName', { ascending: true })
-      .order('firstName', { ascending: true })
-      .order('empNo', { ascending: true });
+      .select('empno, lastname, firstname, hiredate')
+      .eq('is_deleted', false)
+      .is('sepdate', null)
+      .order('lastname', { ascending: true })
+      .order('firstname', { ascending: true })
+      .order('empno', { ascending: true });
     if (error) throw new Error(error.message);
 
-    const rows = (data || [])
-      .filter((r: any) => !r.sepDate || String(r.sepDate).trim() === '')
-      .map((r: any) => ({
-        empNo: r.empNo,
-        lastName: r.lastName,
-        firstName: r.firstName,
-        hireDate: r.hireDate,
-      }));
+    const rows = (data || []).map((r: any) => ({
+      empNo: r.empno,
+      lastName: r.lastname,
+      firstName: r.firstname,
+      hireDate: r.hiredate,
+      status: 'Active',
+    }));
 
     return {
       reportTitle: 'Active Employees Report',
@@ -3664,13 +3664,20 @@ export async function getAllEmployeesReport() {
     const supabase = getAdminClient();
     const { data, error } = await supabase
       .from('employee')
-      .select('empNo, lastName, firstName, hireDate, sepDate, status')
-      .order('lastName', { ascending: true })
-      .order('firstName', { ascending: true })
-      .order('empNo', { ascending: true });
+      .select('empno, lastname, firstname, hiredate, sepdate, is_deleted')
+      .order('lastname', { ascending: true })
+      .order('firstname', { ascending: true })
+      .order('empno', { ascending: true });
     if (error) throw new Error(error.message);
 
-    const rows = data || [];
+    const rows = (data || []).map((r: any) => ({
+      empNo: r.empno,
+      lastName: r.lastname,
+      firstName: r.firstname,
+      hireDate: r.hiredate,
+      sepDate: r.sepdate,
+      status: r.is_deleted || r.sepdate ? 'Inactive' : 'Active',
+    }));
     return {
       reportTitle: 'All Employees Report',
       generatedAt: new Date().toISOString(),
@@ -3708,8 +3715,8 @@ export async function getEmployeeJobHistoryReport(empNo: string) {
     const supabase = getAdminClient();
     const { data: emp, error: empErr } = await supabase
       .from('employee')
-      .select('empNo, lastName, firstName, hireDate, sepDate, status')
-      .eq('empNo', trimmedNo)
+      .select('empno, lastname, firstname, hiredate, sepdate, is_deleted')
+      .eq('empno', trimmedNo)
       .maybeSingle();
     if (empErr) throw new Error(empErr.message);
     if (!emp) {
@@ -3722,34 +3729,40 @@ export async function getEmployeeJobHistoryReport(empNo: string) {
       await Promise.all([
         supabase
           .from('jobhistory')
-          .select('effDate, jobCode, deptCode, salary, status')
-          .eq('empNo', trimmedNo)
-          .eq('status', 'Active')
-          .order('effDate', { ascending: false }),
-        supabase.from('job').select('jobCode, jobDesc'),
-        supabase.from('department').select('deptCode, deptName'),
+          .select('effdate, jobcode, deptcode, salary, is_deleted')
+          .eq('empno', trimmedNo)
+          .order('effdate', { ascending: true }),
+        supabase.from('job').select('jobcode, jobdesc'),
+        supabase.from('department').select('deptcode, deptname'),
       ]);
     if (jhErr) throw new Error(jhErr.message);
     if (jobErr) throw new Error(jobErr.message);
     if (deptErr) throw new Error(deptErr.message);
 
-    const jobMap = new Map<string, string>((jobs || []).map((j: any) => [j.jobCode, j.jobDesc]));
-    const deptMap = new Map<string, string>((depts || []).map((d: any) => [d.deptCode, d.deptName]));
+    const jobMap = new Map<string, string>((jobs || []).map((j: any) => [j.jobcode, j.jobdesc]));
+    const deptMap = new Map<string, string>((depts || []).map((d: any) => [d.deptcode, d.deptname]));
 
     const history = (jhRows || []).map((r: any) => ({
-      effDate: r.effDate,
-      jobCode: r.jobCode,
-      jobDesc: jobMap.get(r.jobCode) ?? null,
-      deptCode: r.deptCode ?? null,
-      deptName: r.deptCode ? deptMap.get(r.deptCode) ?? null : null,
+      effDate: r.effdate,
+      jobCode: r.jobcode,
+      jobDesc: jobMap.get(r.jobcode) ?? null,
+      deptCode: r.deptcode ?? null,
+      deptName: r.deptcode ? deptMap.get(r.deptcode) ?? null : null,
       salary: r.salary !== null && r.salary !== undefined ? Number(r.salary) : null,
-      status: r.status,
+      status: r.is_deleted ? 'Inactive' : 'Active',
     }));
 
     return {
       reportTitle: 'Employee Job History Report',
       generatedAt: new Date().toISOString(),
-      employee: emp,
+      employee: {
+        empNo: emp.empno,
+        lastName: emp.lastname,
+        firstName: emp.firstname,
+        hireDate: emp.hiredate,
+        sepDate: emp.sepdate,
+        status: emp.is_deleted || emp.sepdate ? 'Inactive' : 'Active',
+      },
       rows: history,
       total: history.length,
     };
@@ -3890,16 +3903,20 @@ async function getSupabaseSalesAnalyticsData(filters: { fromDate: string | null;
   const supabase = getAdminClient();
   let salesQuery = supabase
     .from('sales')
-    .select('transNo, salesDate, custNo')
-    .eq('status', 'Active');
-  if (filters.fromDate) salesQuery = salesQuery.gte('salesDate', filters.fromDate);
-  if (filters.toDate) salesQuery = salesQuery.lte('salesDate', filters.toDate);
+    .select('transno, salesdate, custno')
+    .eq('is_deleted', false);
+  if (filters.fromDate) salesQuery = salesQuery.gte('salesdate', filters.fromDate);
+  if (filters.toDate) salesQuery = salesQuery.lte('salesdate', filters.toDate);
 
   const [{ data: salesRows, error: salesErr }, { data: detailRows, error: detErr }, { data: priceRows, error: priceErr }] =
     await Promise.all([
       salesQuery,
-      supabase.from('salesdetail').select('transNo, prodCode, quantity').eq('status', 'Active'),
-      supabase.from('pricehist').select('prodCode, unitPrice, effDate').eq('status', 'Active').order('effDate', { ascending: false }),
+      supabase.from('salesdetail').select('transno, prodcode, quantity').eq('is_deleted', false),
+      supabase
+        .from('pricehist')
+        .select('prodcode, unitprice, effdate')
+        .eq('is_deleted', false)
+        .order('effdate', { ascending: false }),
     ]);
   if (salesErr) throw new Error(salesErr.message);
   if (detErr) throw new Error(detErr.message);
@@ -3907,9 +3924,9 @@ async function getSupabaseSalesAnalyticsData(filters: { fromDate: string | null;
 
   const pricesByProd = new Map<string, Array<{ effDate: string; unitPrice: number }>>();
   for (const p of priceRows || []) {
-    const list = pricesByProd.get(p.prodCode) || [];
-    list.push({ effDate: String(p.effDate), unitPrice: Number(p.unitPrice || 0) });
-    pricesByProd.set(p.prodCode, list);
+    const list = pricesByProd.get(p.prodcode) || [];
+    list.push({ effDate: String(p.effdate), unitPrice: Number(p.unitprice || 0) });
+    pricesByProd.set(p.prodcode, list);
   }
 
   const getUnitPriceAsOf = (prodCode: string, salesDate: string): number => {
@@ -3923,22 +3940,26 @@ async function getSupabaseSalesAnalyticsData(filters: { fromDate: string | null;
 
   const salesMap = new Map<string, { transNo: string; salesDate: string; custNo: string | null }>();
   for (const s of salesRows || []) {
-    salesMap.set(s.transNo, { transNo: s.transNo, salesDate: String(s.salesDate), custNo: s.custNo ?? null });
+    salesMap.set(s.transno, {
+      transNo: s.transno,
+      salesDate: String(s.salesdate),
+      custNo: s.custno ?? null,
+    });
   }
 
   let grandTotalSales = 0;
   const enrichedLines: Array<{ transNo: string; salesDate: string; custNo: string | null; prodCode: string; quantity: number; lineTotal: number }> = [];
   for (const d of detailRows || []) {
-    const sale = salesMap.get(d.transNo);
+    const sale = salesMap.get(d.transno);
     if (!sale) continue;
     const qty = Number(d.quantity || 0);
-    const lineTotal = qty * getUnitPriceAsOf(d.prodCode, sale.salesDate);
+    const lineTotal = qty * getUnitPriceAsOf(d.prodcode, sale.salesDate);
     grandTotalSales += lineTotal;
     enrichedLines.push({
-      transNo: d.transNo,
+      transNo: d.transno,
       salesDate: sale.salesDate,
       custNo: sale.custNo,
-      prodCode: d.prodCode,
+      prodCode: d.prodcode,
       quantity: qty,
       lineTotal,
     });
@@ -3964,9 +3985,9 @@ export async function getTopCustomersReport({
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
   if (isSupabaseConfigured()) {
     const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
-    const { data: customers, error: custErr } = await supabase.from('customer').select('custNo, custName');
+    const { data: customers, error: custErr } = await supabase.from('customer').select('custno, custname');
     if (custErr) throw new Error(custErr.message);
-    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custNo, c.custName]));
+    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custno, c.custname]));
 
     const agg = new Map<string, { custNo: string; custName: string; txSet: Set<string>; totalSales: number }>();
     for (const line of enrichedLines) {
@@ -4062,10 +4083,12 @@ export async function getTopProductsReport({
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
   if (isSupabaseConfigured()) {
     const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
-    const { data: products, error: prodErr } = await supabase.from('product').select('prodCode, description, unit');
+    const { data: products, error: prodErr } = await supabase
+      .from('product')
+      .select('prodcode, description, unit');
     if (prodErr) throw new Error(prodErr.message);
     const prodMap = new Map<string, { description: string | null; unit: string | null }>(
-      (products || []).map((p: any) => [p.prodCode, { description: p.description ?? null, unit: p.unit ?? null }])
+      (products || []).map((p: any) => [p.prodcode, { description: p.description ?? null, unit: p.unit ?? null }])
     );
 
     const agg = new Map<string, { prodCode: string; description: string | null; unit: string | null; totalQty: number; totalRevenue: number }>();
@@ -4168,9 +4191,9 @@ export async function getTopSalesReport({
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
   if (isSupabaseConfigured()) {
     const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
-    const { data: customers, error: custErr } = await supabase.from('customer').select('custNo, custName');
+    const { data: customers, error: custErr } = await supabase.from('customer').select('custno, custname');
     if (custErr) throw new Error(custErr.message);
-    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custNo, c.custName]));
+    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custno, c.custname]));
 
     const agg = new Map<string, { transNo: string; salesDate: string; custNo: string | null; custName: string | null; totalAmount: number }>();
     for (const line of enrichedLines) {

@@ -112,7 +112,7 @@ async function queryPostgres(query: string, params: unknown[]) {
     if (error instanceof ReportRequestError) throw error;
     console.error('[API GET /api/reports] PostgreSQL query failed:', error);
     throw new ReportRequestError(
-      'PostgreSQL report data is unavailable. Verify database connectivity and S4-DBA-01 schema alignment.',
+      'PostgreSQL report data is unavailable. Verify database connectivity and the lowercase Supabase ERP schema.',
       503
     );
   }
@@ -151,8 +151,8 @@ async function getDefaultDateRange(includeSalesReports: boolean): Promise<Defaul
   if (isSupabaseConfigured()) {
     try {
       const result = await queryPostgres(
-        'SELECT MIN("salesDate") AS "startDate" FROM public."SALES" WHERE "status" = $1',
-        ['Active']
+        'SELECT MIN(salesdate) AS "startDate" FROM public.sales WHERE NOT COALESCE(is_deleted, false)',
+        []
       );
       const value = result.rows[0]?.startDate;
       const startDate =
@@ -167,7 +167,7 @@ async function getDefaultDateRange(includeSalesReports: boolean): Promise<Defaul
       const notice =
         error instanceof ReportRequestError
           ? error.message
-          : 'PostgreSQL reports are unavailable. Verify the direct database connection and schema alignment.';
+          : 'PostgreSQL reports are unavailable. Verify the direct connection and lowercase Supabase ERP schema.';
       return { defaultFrom: today, defaultTo: today, notice };
     }
   }
@@ -186,7 +186,7 @@ async function getDefaultDateRange(includeSalesReports: boolean): Promise<Defaul
 async function getEmployeeOptions(postgres: boolean) {
   if (postgres) {
     const result = await queryPostgres(
-      'SELECT "empNo", "lastName", "firstName" FROM public."EMPLOYEE" ORDER BY "lastName", "firstName", "empNo"',
+      'SELECT empno AS "empNo", lastname AS "lastName", firstname AS "firstName" FROM public.employee WHERE NOT COALESCE(is_deleted, false) ORDER BY lastname, firstname, empno',
       []
     );
     return result.rows as Record<string, unknown>[];
