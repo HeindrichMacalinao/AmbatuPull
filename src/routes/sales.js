@@ -12,8 +12,10 @@ const {
   deleteSaleDetail,
   getSalePayments,
   getTransactionBalance,
+  deleteSale,
+  restoreSale,
 } = require('../controllers/salesController');
-const { authenticate, requireRight } = require('../middleware/authMiddleware');
+const { authenticate, requireRight, requireAdminOrSuperadmin } = require('../middleware/authMiddleware');
 
 const router = express.Router();
 router.use(authenticate);
@@ -35,5 +37,10 @@ router.get('/:transNo/payments', getSalePayments);
 
 // Transaction Balance API (S4-DEV-06)
 router.get('/:transNo/balance', getTransactionBalance);
+
+// Sales Soft Delete & Admin Restore API (S4-DEV-07)
+router.delete('/:transNo', requireRight('sale.delete'), deleteSale);
+router.post('/:transNo/restore', requireAdminOrSuperadmin, restoreSale);
+router.put('/:transNo/restore', requireAdminOrSuperadmin, restoreSale);
 
 module.exports = router;

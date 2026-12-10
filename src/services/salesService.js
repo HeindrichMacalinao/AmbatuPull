@@ -180,7 +180,7 @@ async function listSales({ requester, search, status } = {}) {
     const lastName = r.lastName ?? r.lastname ?? '';
     const empName = [firstName, lastName].filter(Boolean).join(' ').trim() || null;
 
-    const totalVal = Number(r.totalAmount ?? r.totalamount ?? 0);
+    const totalVal = r.status === 'Inactive' ? 0 : Number(r.totalAmount ?? r.totalamount ?? 0);
     const base = {
       transNo: r.transNo ?? r.transno,
       salesDate: r.salesDate ?? r.salesdate,
@@ -991,6 +991,131 @@ async function getCustomerBalance({ custNo, requester } = {}) {
   };
 }
 
+/**
+ * DELETE /api/sales/:transNo (Soft Delete Sale) (§3.6 Figure 23, §2.3, S4-DEV-07)
+ */
+async function softDeleteSale({ transNo, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesRight(pool, requester, 'sale.delete');
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const existingRes = await pool.query('SELECT * FROM SALES WHERE transNo = $1', [trimmedTrans]);
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+  if (existing.status === 'Inactive') {
+    const err = new Error('Sale transaction is already inactive');
+    err.status = 400;
+    throw err;
+  }
+
+  const stamp = formatAuditStamp('DELETED', requester);
+
+  await pool.query(
+    `UPDATE SALES SET status = 'Inactive', stamp = $1 WHERE transNo = $2`,
+    [stamp, trimmedTrans]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'DELETED', 'SALES', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        trimmedTrans,
+        JSON.stringify({ before: { status: existing.status }, after: { status: 'Inactive' } }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    transNo: trimmedTrans,
+    status: 'Inactive',
+    total: 0,
+    totalAmount: 0,
+    stamp,
+  };
+}
+
+/**
+ * POST / PUT /api/sales/:transNo/restore (Admin only) (S4-DEV-07)
+ */
+async function restoreSale({ transNo, requester } = {}) {
+  const pool = dbPool.getPool();
+
+  if (!requester || !requester.role) {
+    const err = new Error('Unauthorized: authentication required');
+    err.status = 401;
+    throw err;
+  }
+
+  if (requester.role !== 'Admin' && requester.role !== 'Superadmin') {
+    const err = new Error('Forbidden: only Admin or Superadmin can restore sales');
+    err.status = 403;
+    throw err;
+  }
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const existingRes = await pool.query('SELECT * FROM SALES WHERE transNo = $1', [trimmedTrans]);
+  if (existingRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const existing = existingRes.rows[0];
+  if (existing.status === 'Active') {
+    const err = new Error('Sale transaction is already active');
+    err.status = 400;
+    throw err;
+  }
+
+  const stamp = formatAuditStamp('EDITED', requester);
+
+  await pool.query(
+    `UPDATE SALES SET status = 'Active', stamp = $1 WHERE transNo = $2`,
+    [stamp, trimmedTrans]
+  );
+
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (performedBy, action, tableName, recordId, details, timestamp)
+       VALUES ($1, 'RESTORED', 'SALES', $2, $3, CURRENT_TIMESTAMP)`,
+      [
+        requester.email || requester.username || requester.role || 'system',
+        trimmedTrans,
+        JSON.stringify({ before: { status: existing.status }, after: { status: 'Active' } }),
+      ]
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return {
+    transNo: trimmedTrans,
+    status: 'Active',
+    stamp,
+  };
+}
+
 module.exports = {
   assertSalesAccess,
   assertSalesRight,
@@ -1007,4 +1132,6 @@ module.exports = {
   recordPayment,
   getTransactionBalance,
   getCustomerBalance,
+  softDeleteSale,
+  restoreSale,
 };
