@@ -7,8 +7,10 @@ Verified the Product Master List, Active Employees, All Employees, Employee Job 
 ## Verification
 
 - `npm run test:reports` — passed; all seven report queries, filter boundaries, mathematical consistency, and print/PDF contracts passed.
+- `npm test` — passed on GitHub Actions run `48640201782`.
+- `python tests/verify_s4_dba03_reports.py` — passed on GitHub Actions run `48640201782`.
 - `git diff --check` — passed.
-- `npm test` — blocked before tests start because the first verifier requires Python, which is unavailable in this Windows environment (`Python was not found`).
+- Local `npm test` — blocked before tests start because the first verifier requires Python, which is unavailable in this Windows environment (`Python was not found`).
 
 ## Notes
 
