@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
-import type { AppUser, RoleName } from '@/types/erp';
 
 type ReportId =
   | 'top_customers'
@@ -24,12 +23,10 @@ type ReportsResponse = {
   rows?: ReportRow[];
   employees?: ReportRow[];
   reports?: ReportId[];
+  defaultFrom?: string;
+  defaultTo?: string;
+  notice?: string;
   error?: string;
-};
-
-type ReportsManagementProps = {
-  role: RoleName;
-  user: AppUser | null;
 };
 
 const REPORTS: { id: ReportId; label: string }[] = [
@@ -109,19 +106,6 @@ const getTodayInManila = () =>
     day: '2-digit',
   }).format(new Date());
 
-const dateDaysAgo = (date: string, days: number) => {
-  const parsed = new Date(`${date}T00:00:00.000Z`);
-  parsed.setUTCDate(parsed.getUTCDate() - days);
-  return parsed.toISOString().slice(0, 10);
-};
-
-function requestHeaders(role: RoleName, user: AppUser | null) {
-  const headers: Record<string, string> = { 'x-user-role': role };
-  if (user?.userId) headers['x-user-id'] = String(user.userId);
-  if (user?.email) headers['x-user-email'] = user.email;
-  return headers;
-}
-
 function formatCell(key: string, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean' || value === 0 || value === 1) {
@@ -135,53 +119,65 @@ function formatCell(key: string, value: unknown): string {
     value !== '' &&
     Number.isFinite(Number(value))
   ) {
-    return new Intl.NumberFormat('en-PH', {
+    return new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: 'PHP',
+      currency: 'USD',
     }).format(Number(value));
   }
   return String(value);
 }
 
-export default function ReportsManagement({ role, user }: ReportsManagementProps) {
+export default function ReportsManagement() {
   const today = useMemo(getTodayInManila, []);
   const [availableReports, setAvailableReports] = useState<ReportId[] | null>(null);
   const [activeReport, setActiveReport] = useState<ReportId | null>(null);
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [employees, setEmployees] = useState<ReportRow[]>([]);
   const [selectedEmployee, setSelectedEmployee] = useState('');
-  const [fromDate, setFromDate] = useState(() => dateDaysAgo(getTodayInManila(), 30));
-  const [toDate, setToDate] = useState(() => getTodayInManila());
+  const [fromDate, setFromDate] = useState(today);
+  const [toDate, setToDate] = useState(today);
   const [topN, setTopN] = useState('10');
   const [appliedFilters, setAppliedFilters] = useState({
-    from: dateDaysAgo(getTodayInManila(), 30),
-    to: getTodayInManila(),
+    from: today,
+    to: today,
     topN: '10',
   });
   const [loadingReports, setLoadingReports] = useState(true);
   const [loadingData, setLoadingData] = useState(false);
   const [error, setError] = useState('');
   const [accessError, setAccessError] = useState('');
+  const [serviceNotice, setServiceNotice] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
     setLoadingReports(true);
     setAccessError('');
     fetch('/api/reports', {
-      headers: requestHeaders(role, user),
       signal: controller.signal,
       cache: 'no-store',
     })
       .then(async (response) => {
         const data = (await response.json()) as ReportsResponse;
         if (!response.ok) throw new Error(data.error || 'Unable to load report permissions');
-        return data.reports || [];
+        return data;
       })
-      .then((reportIds) => {
+      .then((data) => {
+        const reportIds = data.reports || [];
         setAvailableReports(reportIds);
         setActiveReport((current) =>
           current && reportIds.includes(current) ? current : reportIds[0] || null
         );
+        setServiceNotice(data.notice || '');
+        const { defaultFrom, defaultTo } = data;
+        if (defaultFrom && defaultTo) {
+          setFromDate(defaultFrom);
+          setToDate(defaultTo);
+          setAppliedFilters((current) => ({
+            ...current,
+            from: defaultFrom,
+            to: defaultTo,
+          }));
+        }
       })
       .catch((cause: unknown) => {
         if (cause instanceof DOMException && cause.name === 'AbortError') return;
@@ -193,7 +189,7 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
       });
 
     return () => controller.abort();
-  }, [role, user]);
+  }, []);
 
   useEffect(() => {
     if (!activeReport || !availableReports?.includes(activeReport)) return;
@@ -212,7 +208,6 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
     setLoadingData(true);
     setError('');
     fetch(`/api/reports?${params.toString()}`, {
-      headers: requestHeaders(role, user),
       signal: controller.signal,
       cache: 'no-store',
     })
@@ -242,7 +237,7 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
       });
 
     return () => controller.abort();
-  }, [activeReport, appliedFilters, availableReports, role, selectedEmployee, user]);
+  }, [activeReport, appliedFilters, availableReports, selectedEmployee]);
 
   const reportTitle = REPORTS.find((report) => report.id === activeReport)?.label || 'Reports';
   const isTopReport =
@@ -271,6 +266,12 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
     <section className="reports-print-root space-y-5">
       <style jsx global>{`
         @media print {
+          html,
+          body {
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+          }
           body * {
             visibility: hidden !important;
           }
@@ -280,8 +281,12 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
           }
           .reports-print-root {
             position: absolute !important;
-            inset: 0 !important;
+            top: 0 !important;
+            left: 0 !important;
             width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
             margin: 0 !important;
             padding: 0 !important;
             border: 0 !important;
@@ -299,6 +304,15 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
             width: 100% !important;
             border-collapse: collapse !important;
             font-size: 9pt !important;
+            table-layout: auto !important;
+            page-break-inside: auto !important;
+          }
+          .reports-print-root thead {
+            display: table-header-group !important;
+          }
+          .reports-print-root tr {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
           }
           .reports-print-root th,
           .reports-print-root td {
@@ -328,6 +342,11 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
         </div>
       ) : availableReports?.length ? (
         <>
+          {serviceNotice && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800" role="status">
+              {serviceNotice}
+            </p>
+          )}
           <nav aria-label="Report selection" className="reports-no-print flex flex-wrap gap-2">
             {REPORTS.filter((report) => availableReports.includes(report.id)).map((report) => (
               <button

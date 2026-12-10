@@ -681,7 +681,7 @@ export default function DashboardPage() {
           {/* TAB 7: REPORTS */}
           {activeTab === 'reports' && (
             <div className="animate-in fade-in">
-              <ReportsManagement role={activeRole} user={currentUser} />
+              <ReportsManagement />
             </div>
           )}
 

@@ -23,6 +23,7 @@
     "test:user-management": "node --test tests/user-management.test.js",
     "test:permission-matrix": "node --test tests/permission-matrix.test.js",
     "test:smoke": "node --test tests/smoke.test.js",
+    "test:reports-security": "node --test tests/reports-security.test.cjs",
     "test:regression": "python tests/run_regression.py"
   },
   "keywords": [

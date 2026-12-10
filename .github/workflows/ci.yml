@@ -34,6 +34,15 @@ jobs:
       - name: Run project tests
         run: npm test
 
+      - name: Test report session and access controls
+        run: npm run test:reports-security
+
+      - name: Verify BI report SQL
+        run: python tests/verify_s4_dba03_reports.py
+
+      - name: Build Next.js application
+        run: npm run build
+
       - name: Validate user management schema
         run: python tests/verify_user_management.py
 

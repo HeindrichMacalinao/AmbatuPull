@@ -14,12 +14,25 @@ let pool = null;
 function createPool(dbConfig = {}) {
   if (pool) return pool;
 
+  const connectionString =
+    dbConfig.connectionString || process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  const connectionOptions = connectionString
+    ? { connectionString }
+    : {
+        host: dbConfig.host || process.env.DB_HOST || process.env.PGHOST || 'localhost',
+        port: Number(dbConfig.port || process.env.DB_PORT || process.env.PGPORT || 5432),
+        user: dbConfig.user || process.env.DB_USER || process.env.PGUSER || 'erp_user',
+        password:
+          dbConfig.password ||
+          process.env.DB_PASS ||
+          process.env.DB_PASSWORD ||
+          process.env.PGPASSWORD ||
+          '',
+        database: dbConfig.database || process.env.DB_NAME || process.env.PGDATABASE || 'erp_db',
+      };
+
   pool = new Pool({
-    host: dbConfig.host || process.env.DB_HOST || process.env.PGHOST || 'localhost',
-    port: Number(dbConfig.port || process.env.DB_PORT || process.env.PGPORT || 5432),
-    user: dbConfig.user || process.env.DB_USER || process.env.PGUSER || 'erp_user',
-    password: dbConfig.password || process.env.DB_PASS || process.env.DB_PASSWORD || process.env.PGPASSWORD || '',
-    database: dbConfig.database || process.env.DB_NAME || process.env.PGDATABASE || 'erp_db',
+    ...connectionOptions,
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,

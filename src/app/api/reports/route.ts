@@ -8,6 +8,8 @@ import {
   getUserGrantedRights,
   isSupabaseConfigured,
 } from '@/lib/erp-db';
+import { getAuthenticatedUser } from '@/lib/server-auth';
+import { canViewReport } from '@/db/reportAccess.cjs';
 import {
   validateAsOfDate,
   validateDateRange,
@@ -30,6 +32,7 @@ const REPORTS = {
 type ReportId = keyof typeof REPORTS;
 type UserRole = 'Admin' | 'Superadmin' | 'User';
 type RequestIdentity = { role: UserRole; userId: number };
+type DefaultDateRange = { defaultFrom: string; defaultTo: string; notice?: string };
 
 class ReportRequestError extends Error {
   status: number;
@@ -40,48 +43,36 @@ class ReportRequestError extends Error {
   }
 }
 
-function getIdentity(request: Request): RequestIdentity {
-  const role = request.headers.get('x-user-role');
-  const userId = Number(request.headers.get('x-user-id'));
-  if (
-    (role !== 'Admin' && role !== 'Superadmin' && role !== 'User') ||
-    !Number.isInteger(userId) ||
-    userId <= 0
-  ) {
+async function getIdentity(request: Request): Promise<RequestIdentity> {
+  const user = await getAuthenticatedUser(request);
+  if (!user || (user.role !== 'Admin' && user.role !== 'Superadmin' && user.role !== 'User')) {
     throw new ReportRequestError('Authentication is required to view reports', 401);
   }
-  return { role, userId };
+  return { role: user.role, userId: user.userId };
 }
 
 async function getAllowedReports(identity: RequestIdentity): Promise<ReportId[]> {
-  if (identity.role === 'Admin' || identity.role === 'Superadmin') {
-    return Object.keys(REPORTS) as ReportId[];
-  }
-
   const rights = await getUserGrantedRights(identity.userId);
-  return (Object.keys(REPORTS) as ReportId[]).filter((report) => {
-    const hasReportRight =
-      rights.includes(REPORTS[report].right) || rights.includes('*');
-    return (
-      hasReportRight &&
-      (report !== 'employee_job_history' ||
-        rights.includes('jobhistory.view') ||
-        rights.includes('*'))
-    );
-  });
+  return (Object.keys(REPORTS) as ReportId[]).filter((report) =>
+    canViewReport(
+      identity.role,
+      REPORTS[report].right,
+      rights,
+      report === 'employee_job_history'
+    )
+  );
 }
 
 async function assertReportAccess(identity: RequestIdentity, report: ReportId) {
-  if (identity.role !== 'User') return;
-
   const rights = await getUserGrantedRights(identity.userId);
-  const hasReportRight =
-    rights.includes(REPORTS[report].right) || rights.includes('*');
-  const hasHistoryRight =
-    report !== 'employee_job_history' ||
-    rights.includes('jobhistory.view') ||
-    rights.includes('*');
-  if (!hasReportRight || !hasHistoryRight) {
+  if (
+    !canViewReport(
+      identity.role,
+      REPORTS[report].right,
+      rights,
+      report === 'employee_job_history'
+    )
+  ) {
     throw new ReportRequestError('You do not have permission to view this report', 403);
   }
 }
@@ -94,6 +85,39 @@ function getQuery(report: ReportId, postgres: boolean): string {
   );
 }
 
+function hasDirectPostgresConfig(): boolean {
+  return Boolean(
+    process.env.DATABASE_URL?.trim() ||
+      process.env.POSTGRES_URL?.trim() ||
+      process.env.DB_HOST?.trim() ||
+      process.env.PGHOST?.trim()
+  );
+}
+
+function getPostgresPool() {
+  if (!hasDirectPostgresConfig()) {
+    throw new ReportRequestError(
+      'PostgreSQL reports require a direct database connection (DATABASE_URL, POSTGRES_URL, DB_HOST, or PGHOST).',
+      503
+    );
+  }
+  createPool();
+  return getPool();
+}
+
+async function queryPostgres(query: string, params: unknown[]) {
+  try {
+    return await getPostgresPool().query(query, params);
+  } catch (error) {
+    if (error instanceof ReportRequestError) throw error;
+    console.error('[API GET /api/reports] PostgreSQL query failed:', error);
+    throw new ReportRequestError(
+      'PostgreSQL report data is unavailable. Verify database connectivity and S4-DBA-01 schema alignment.',
+      503
+    );
+  }
+}
+
 async function runQuery(
   report: ReportId,
   params: unknown[],
@@ -103,8 +127,7 @@ async function runQuery(
   const query = getQuery(report, postgres);
 
   if (postgres) {
-    createPool();
-    const result = await getPool().query(query, params);
+    const result = await queryPostgres(query, params);
     return result.rows as Record<string, unknown>[];
   }
 
@@ -121,11 +144,50 @@ function getBusinessDate(): string {
   }).format(new Date());
 }
 
+async function getDefaultDateRange(includeSalesReports: boolean): Promise<DefaultDateRange> {
+  const today = getBusinessDate();
+  if (!includeSalesReports) return { defaultFrom: today, defaultTo: today };
+
+  if (isSupabaseConfigured()) {
+    try {
+      const result = await queryPostgres(
+        'SELECT MIN("salesDate") AS "startDate" FROM public."SALES" WHERE "status" = $1',
+        ['Active']
+      );
+      const value = result.rows[0]?.startDate;
+      const startDate =
+        value instanceof Date
+          ? value.toISOString().slice(0, 10)
+          : typeof value === 'string'
+            ? value.slice(0, 10)
+            : today;
+      const defaultFrom = startDate <= today ? startDate : today;
+      return { defaultFrom, defaultTo: today };
+    } catch (error) {
+      const notice =
+        error instanceof ReportRequestError
+          ? error.message
+          : 'PostgreSQL reports are unavailable. Verify the direct database connection and schema alignment.';
+      return { defaultFrom: today, defaultTo: today, notice };
+    }
+  }
+
+  const row = getSqliteDb()
+    .prepare("SELECT MIN(salesDate) AS startDate FROM SALES WHERE status = 'Active'")
+    .get() as { startDate?: string | null } | undefined;
+  const startDate =
+    typeof row?.startDate === 'string' ? row.startDate.slice(0, 10) : today;
+  return {
+    defaultFrom: startDate <= today ? startDate : today,
+    defaultTo: today,
+  };
+}
+
 async function getEmployeeOptions(postgres: boolean) {
   if (postgres) {
-    createPool();
-    const result = await getPool().query(
-      'SELECT "empNo", "lastName", "firstName" FROM public."EMPLOYEE" ORDER BY "lastName", "firstName", "empNo"'
+    const result = await queryPostgres(
+      'SELECT "empNo", "lastName", "firstName" FROM public."EMPLOYEE" ORDER BY "lastName", "firstName", "empNo"',
+      []
     );
     return result.rows as Record<string, unknown>[];
   }
@@ -139,12 +201,20 @@ async function getEmployeeOptions(postgres: boolean) {
 
 export async function GET(request: Request) {
   try {
-    const identity = getIdentity(request);
+    const identity = await getIdentity(request);
     const { searchParams } = new URL(request.url);
     const requestedReport = searchParams.get('report');
 
     if (!requestedReport) {
-      return NextResponse.json({ reports: await getAllowedReports(identity) });
+      const reports = await getAllowedReports(identity);
+      const hasSalesReports = reports.some(
+        (report) =>
+          report === 'top_customers' || report === 'top_products' || report === 'top_sales'
+      );
+      return NextResponse.json({
+        reports,
+        ...(await getDefaultDateRange(hasSalesReports)),
+      });
     }
 
     if (!Object.hasOwn(REPORTS, requestedReport)) {
@@ -162,16 +232,45 @@ export async function GET(request: Request) {
 
       const employeeNumber = validateEmployeeNumber(empNo);
       if (!postgres) {
+        const employee = getSqliteDb()
+          .prepare('SELECT empNo, lastName, firstName FROM EMPLOYEE WHERE empNo = ?')
+          .get(employeeNumber) as
+          | { empNo: string; lastName: string | null; firstName: string | null }
+          | undefined;
+        if (!employee) {
+          throw new ReportRequestError('Employee not found', 404);
+        }
+
         const history = await getJobHistory({
           empNo: employeeNumber,
           status: 'all',
           role: 'Admin',
         });
-        const rows = [...history.history].sort((a, b) => a.effDate.localeCompare(b.effDate));
+        const rows = history.history
+          .map((row) => ({
+            empNo: employee.empNo,
+            lastName: employee.lastName,
+            firstName: employee.firstName,
+            jobCode: row.jobCode,
+            jobDesc: row.jobDesc,
+            deptCode: row.deptCode,
+            deptName: row.deptName,
+            effDate: row.effDate,
+            salary: row.salary,
+            historyStatus: row.status,
+            hasJobHistory: true,
+          }))
+          .sort(
+            (a, b) =>
+              a.effDate.localeCompare(b.effDate) || a.jobCode.localeCompare(b.jobCode)
+          );
         return NextResponse.json({ rows });
       }
 
       const rows = await runQuery(report, [employeeNumber], { emp_no: employeeNumber });
+      if (rows.length === 0) {
+        throw new ReportRequestError('Employee not found', 404);
+      }
       return NextResponse.json({ rows });
     }
 
@@ -200,6 +299,19 @@ export async function GET(request: Request) {
   } catch (error) {
     if (error instanceof ReportRequestError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'status' in error &&
+      typeof error.status === 'number' &&
+      error.status >= 400 &&
+      error.status < 500
+    ) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : 'Report request was rejected' },
+        { status: error.status }
+      );
     }
     if (error instanceof TypeError || error instanceof RangeError) {
       return NextResponse.json({ error: error.message }, { status: 400 });
