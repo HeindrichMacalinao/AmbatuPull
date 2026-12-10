@@ -3530,7 +3530,7 @@ export async function getProductMasterReport() {
                 FROM PRICEHIST ph
                 WHERE ph.prodCode = p.prodCode
                   AND ph.status = 'Active'
-                  AND ph.effDate <= date('now')
+                  AND ph.effDate <= date('now', '+8 hours')
                 ORDER BY ph.effDate DESC
                 LIMIT 1
               ) AS currentPrice
@@ -3559,11 +3559,11 @@ export async function getActiveEmployeesReport() {
   const db = getSqliteDb();
   const rows = db
     .prepare(
-      `SELECT empNo, lastName, firstName, gender, birthDate, hireDate
+      `SELECT empNo, lastName, firstName, hireDate
        FROM EMPLOYEE
        WHERE status = 'Active'
          AND (sepDate IS NULL OR TRIM(sepDate) = '')
-       ORDER BY lastName ASC, firstName ASC`
+       ORDER BY lastName ASC, firstName ASC, empNo ASC`
     )
     .all() as any[];
 
@@ -3579,9 +3579,9 @@ export async function getAllEmployeesReport() {
   const db = getSqliteDb();
   const rows = db
     .prepare(
-      `SELECT empNo, lastName, firstName, gender, birthDate, hireDate, sepDate, status
+      `SELECT empNo, lastName, firstName, hireDate, sepDate, status
        FROM EMPLOYEE
-       ORDER BY empNo ASC`
+       ORDER BY lastName ASC, firstName ASC, empNo ASC`
     )
     .all() as any[];
 
@@ -3595,7 +3595,12 @@ export async function getAllEmployeesReport() {
 
 export async function getEmployeeJobHistoryReport(empNo: string) {
   const db = getSqliteDb();
-  const trimmedNo = empNo.trim();
+  const trimmedNo = typeof empNo === 'string' ? empNo.trim() : '';
+  if (!trimmedNo) {
+    const err = new Error('Employee number is required');
+    (err as any).status = 400;
+    throw err;
+  }
   const emp = db
     .prepare('SELECT empNo, lastName, firstName, hireDate, sepDate, status FROM EMPLOYEE WHERE empNo = ?')
     .get(trimmedNo) as any;

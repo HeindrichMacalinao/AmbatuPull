@@ -88,4 +88,16 @@ test('BI Reports Part 1: RBAC enforcement (401/403) and structured JSON payloads
     assert.equal(ok.body.total, 1);
     assert.equal(ok.body.rows.length, 1);
   }
+
+  // RA 10173: report.emp_job_history without jobhistory.view must be 403
+  const missingJobHistoryView = {
+    'x-user-id': '5',
+    'x-user-role': 'User',
+    'x-user-rights': JSON.stringify(['report.emp_job_history']),
+  };
+  const ra10173Res = await requestApp(app, {
+    path: '/api/reports/employee-job-history/E001',
+    headers: missingJobHistoryView,
+  });
+  assert.equal(ra10173Res.status, 403);
 });

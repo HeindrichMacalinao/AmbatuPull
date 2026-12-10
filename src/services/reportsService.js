@@ -55,15 +55,15 @@ async function getProductMasterReport({ requester } = {}) {
      ORDER BY p.prodCode ASC`
   );
 
-  const items = rows.map((r) => ({
-    prodCode: r.prodCode ?? r.prodcode,
-    description: r.description ?? null,
-    unit: r.unit ?? null,
-    currentPrice:
-      r.currentPrice !== null && r.currentPrice !== undefined
-        ? Number(r.currentPrice ?? r.currentprice)
-        : null,
-  }));
+  const items = rows.map((r) => {
+    const rawPrice = r.currentPrice ?? r.currentprice;
+    return {
+      prodCode: r.prodCode ?? r.prodcode,
+      description: r.description ?? null,
+      unit: r.unit ?? null,
+      currentPrice: rawPrice !== null && rawPrice !== undefined ? Number(rawPrice) : null,
+    };
+  });
 
   return {
     reportTitle: 'Product Master List',
@@ -81,19 +81,17 @@ async function getActiveEmployeesReport({ requester } = {}) {
   await assertReportRight(pool, requester, 'report.active_emp');
 
   const { rows } = await pool.query(
-    `SELECT empNo, lastName, firstName, gender, birthDate, hireDate
+    `SELECT empNo, lastName, firstName, hireDate
      FROM EMPLOYEE
      WHERE status = 'Active'
        AND (sepDate IS NULL OR TRIM(sepDate) = '')
-     ORDER BY lastName ASC, firstName ASC`
+     ORDER BY lastName ASC, firstName ASC, empNo ASC`
   );
 
   const employees = rows.map((r) => ({
     empNo: r.empNo ?? r.empno,
     lastName: r.lastName ?? r.lastname,
     firstName: r.firstName ?? r.firstname,
-    gender: r.gender ?? null,
-    birthDate: r.birthDate ?? r.birthdate ?? null,
     hireDate: r.hireDate ?? r.hiredate ?? null,
   }));
 
@@ -113,17 +111,15 @@ async function getAllEmployeesReport({ requester } = {}) {
   await assertReportRight(pool, requester, 'report.all_emp');
 
   const { rows } = await pool.query(
-    `SELECT empNo, lastName, firstName, gender, birthDate, hireDate, sepDate, status
+    `SELECT empNo, lastName, firstName, hireDate, sepDate, status
      FROM EMPLOYEE
-     ORDER BY empNo ASC`
+     ORDER BY lastName ASC, firstName ASC, empNo ASC`
   );
 
   const employees = rows.map((r) => ({
     empNo: r.empNo ?? r.empno,
     lastName: r.lastName ?? r.lastname,
     firstName: r.firstName ?? r.firstname,
-    gender: r.gender ?? null,
-    birthDate: r.birthDate ?? r.birthdate ?? null,
     hireDate: r.hireDate ?? r.hiredate ?? null,
     sepDate: r.sepDate ?? r.sepdate ?? null,
     status: r.status,
@@ -143,6 +139,7 @@ async function getAllEmployeesReport({ requester } = {}) {
 async function getEmployeeJobHistoryReport({ empNo, requester } = {}) {
   const pool = dbPool.getPool();
   await assertReportRight(pool, requester, 'report.emp_job_history');
+  await assertReportRight(pool, requester, 'jobhistory.view');
 
   const trimmedNo = typeof empNo === 'string' ? empNo.trim() : '';
   if (!trimmedNo) {

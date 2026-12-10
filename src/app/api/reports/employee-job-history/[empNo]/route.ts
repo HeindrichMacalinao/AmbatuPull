@@ -22,6 +22,7 @@ export async function GET(
 ) {
   try {
     await assertReportRight(request, 'report.emp_job_history');
+    await assertReportRight(request, 'jobhistory.view');
     const { empNo } = await context.params;
     const result = await getEmployeeJobHistoryReport(empNo);
     return NextResponse.json(result);
