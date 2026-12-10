@@ -58,11 +58,11 @@ UPDATE SALES
 SET status = 'Inactive', stamp = 'TEST S4-DBA-03 inactive'
 WHERE transNo = 'RPT-007';
 
-INSERT INTO JOB(jobCode,jobDesc,status,stamp) VALUES
+INSERT OR IGNORE INTO JOB(jobCode,jobDesc,status,stamp) VALUES
 ('DEV_LEAD','Report Development Lead','Active','TEST S4-DBA-03'),
 ('MGR_SALES','Report Sales Manager','Active','TEST S4-DBA-03');
 
-INSERT INTO DEPARTMENT(deptCode,deptName,status,stamp) VALUES
+INSERT OR IGNORE INTO DEPARTMENT(deptCode,deptName,status,stamp) VALUES
 ('IT','Report Information Technology','Active','TEST S4-DBA-03'),
 ('SALES','Report Sales','Active','TEST S4-DBA-03');
 
