@@ -6,6 +6,9 @@ const {
   getActiveEmployees,
   getAllEmployees,
   getEmployeeJobHistory,
+  getTopCustomers,
+  getTopProducts,
+  getTopSales,
 } = require('../controllers/reportsController');
 const { authenticate, requireRight } = require('../middleware/authMiddleware');
 
@@ -22,5 +25,10 @@ router.get(
   requireRight('jobhistory.view'),
   getEmployeeJobHistory
 );
+
+// BI Reports Part 2 (S4-DEV-05)
+router.get('/top-customers', requireRight('report.top_customers'), getTopCustomers);
+router.get('/top-products', requireRight('report.top_products'), getTopProducts);
+router.get('/top-sales', requireRight('report.top_sales'), getTopSales);
 
 module.exports = router;

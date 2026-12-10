@@ -195,10 +195,217 @@ async function getEmployeeJobHistoryReport({ empNo, requester } = {}) {
   };
 }
 
+function isValidDateString(val) {
+  if (typeof val !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return false;
+  const d = new Date(`${val.trim()}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(val.trim());
+}
+
+function parseAnalyticsParams({ fromDate, toDate, topN } = {}) {
+  const from = typeof fromDate === 'string' && fromDate.trim() ? fromDate.trim() : null;
+  const to = typeof toDate === 'string' && toDate.trim() ? toDate.trim() : null;
+
+  if (from !== null && !isValidDateString(from)) {
+    const err = new Error('Invalid fromDate (expected YYYY-MM-DD)');
+    err.status = 400;
+    throw err;
+  }
+  if (to !== null && !isValidDateString(to)) {
+    const err = new Error('Invalid toDate (expected YYYY-MM-DD)');
+    err.status = 400;
+    throw err;
+  }
+  if (from && to && from > to) {
+    const err = new Error('fromDate must be less than or equal to toDate');
+    err.status = 400;
+    throw err;
+  }
+
+  let limit = 10;
+  if (topN !== undefined && topN !== null && String(topN).trim() !== '') {
+    const parsed = Number(topN);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 100) {
+      const err = new Error('topN must be an integer between 1 and 100');
+      err.status = 400;
+      throw err;
+    }
+    limit = parsed;
+  }
+
+  return { fromDate: from, toDate: to, topN: limit };
+}
+
+function buildDateRangeFilter(fromDate, toDate, params) {
+  const clauses = ["s.status = 'Active'", "sd.status = 'Active'"];
+  if (fromDate) {
+    params.push(fromDate);
+    clauses.push(`s.salesDate >= $${params.length}`);
+  }
+  if (toDate) {
+    params.push(toDate);
+    clauses.push(`s.salesDate <= $${params.length}`);
+  }
+  return clauses.join(' AND ');
+}
+
+/**
+ * GET /api/reports/top-customers (§3.7 Figure 28, S4-DEV-05)
+ */
+async function getTopCustomersReport({ requester, fromDate, toDate, topN } = {}) {
+  const pool = dbPool.getPool();
+  await assertReportRight(pool, requester, 'report.top_customers');
+  const filters = parseAnalyticsParams({ fromDate, toDate, topN });
+
+  const params = [];
+  const where = buildDateRangeFilter(filters.fromDate, filters.toDate, params);
+  params.push(filters.topN);
+  const limitIdx = params.length;
+
+  const { rows } = await pool.query(
+    `SELECT c.custNo, c.custName,
+            COUNT(DISTINCT s.transNo) AS transactionCount,
+            ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+              SELECT ph.unitPrice FROM PRICEHIST ph
+              WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+              ORDER BY ph.effDate DESC LIMIT 1
+            ), 0)), 0), 2) AS totalSales
+     FROM SALES s
+     JOIN CUSTOMER c ON c.custNo = s.custNo
+     JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+     WHERE ${where}
+     GROUP BY c.custNo, c.custName
+     ORDER BY totalSales DESC, c.custNo ASC
+     LIMIT $${limitIdx}`,
+    params
+  );
+
+  const items = rows.map((r) => ({
+    custNo: r.custNo ?? r.custno,
+    custName: r.custName ?? r.custname ?? null,
+    transactionCount: Number(r.transactionCount ?? r.transactioncount ?? 0),
+    totalSales: Number(r.totalSales ?? r.totalsales ?? 0),
+  }));
+
+  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalSales, 0) * 100) / 100;
+
+  return {
+    reportTitle: 'Top Customers Report',
+    generatedAt: new Date().toISOString(),
+    filters,
+    rows: items,
+    total: items.length,
+    grandTotalSales,
+  };
+}
+
+/**
+ * GET /api/reports/top-products (§3.7 Figure 30, S4-DEV-05)
+ */
+async function getTopProductsReport({ requester, fromDate, toDate, topN } = {}) {
+  const pool = dbPool.getPool();
+  await assertReportRight(pool, requester, 'report.top_products');
+  const filters = parseAnalyticsParams({ fromDate, toDate, topN });
+
+  const params = [];
+  const where = buildDateRangeFilter(filters.fromDate, filters.toDate, params);
+  params.push(filters.topN);
+  const limitIdx = params.length;
+
+  const { rows } = await pool.query(
+    `SELECT p.prodCode, p.description, p.unit,
+            COALESCE(SUM(sd.quantity), 0) AS totalQuantity,
+            ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+              SELECT ph.unitPrice FROM PRICEHIST ph
+              WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+              ORDER BY ph.effDate DESC LIMIT 1
+            ), 0)), 0), 2) AS totalSales
+     FROM SALES s
+     JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+     JOIN PRODUCT p ON p.prodCode = sd.prodCode
+     WHERE ${where}
+     GROUP BY p.prodCode, p.description, p.unit
+     ORDER BY totalSales DESC, p.prodCode ASC
+     LIMIT $${limitIdx}`,
+    params
+  );
+
+  const items = rows.map((r) => ({
+    prodCode: r.prodCode ?? r.prodcode,
+    description: r.description ?? null,
+    unit: r.unit ?? null,
+    totalQuantity: Number(r.totalQuantity ?? r.totalquantity ?? 0),
+    totalSales: Number(r.totalSales ?? r.totalsales ?? 0),
+  }));
+
+  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalSales, 0) * 100) / 100;
+
+  return {
+    reportTitle: 'Top Products Report',
+    generatedAt: new Date().toISOString(),
+    filters,
+    rows: items,
+    total: items.length,
+    grandTotalSales,
+  };
+}
+
+/**
+ * GET /api/reports/top-sales (§3.7 Figure 34, S4-DEV-05)
+ */
+async function getTopSalesReport({ requester, fromDate, toDate, topN } = {}) {
+  const pool = dbPool.getPool();
+  await assertReportRight(pool, requester, 'report.top_sales');
+  const filters = parseAnalyticsParams({ fromDate, toDate, topN });
+
+  const params = [];
+  const where = buildDateRangeFilter(filters.fromDate, filters.toDate, params);
+  params.push(filters.topN);
+  const limitIdx = params.length;
+
+  const { rows } = await pool.query(
+    `SELECT s.transNo, s.salesDate, s.custNo, c.custName,
+            ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+              SELECT ph.unitPrice FROM PRICEHIST ph
+              WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+              ORDER BY ph.effDate DESC LIMIT 1
+            ), 0)), 0), 2) AS totalAmount
+     FROM SALES s
+     LEFT JOIN CUSTOMER c ON c.custNo = s.custNo
+     JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+     WHERE ${where}
+     GROUP BY s.transNo, s.salesDate, s.custNo, c.custName
+     ORDER BY totalAmount DESC, s.transNo ASC
+     LIMIT $${limitIdx}`,
+    params
+  );
+
+  const items = rows.map((r) => ({
+    transNo: r.transNo ?? r.transno,
+    salesDate: r.salesDate ?? r.salesdate,
+    custNo: r.custNo ?? r.custno,
+    custName: r.custName ?? r.custname ?? null,
+    totalAmount: Number(r.totalAmount ?? r.totalamount ?? 0),
+  }));
+
+  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalAmount, 0) * 100) / 100;
+
+  return {
+    reportTitle: 'Top Sales Report',
+    generatedAt: new Date().toISOString(),
+    filters,
+    rows: items,
+    total: items.length,
+    grandTotalSales,
+  };
+}
+
 module.exports = {
   assertReportRight,
   getProductMasterReport,
   getActiveEmployeesReport,
   getAllEmployeesReport,
   getEmployeeJobHistoryReport,
+  getTopCustomersReport,
+  getTopProductsReport,
+  getTopSalesReport,
 };
