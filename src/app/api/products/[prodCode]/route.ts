@@ -148,6 +148,18 @@ export async function PUT(
     const { prodCode } = await params;
     const body = await request.json();
 
+    let newProdCode: string | undefined;
+    if (body.prodCode !== undefined) {
+      const trimmedCode = typeof body.prodCode === 'string' ? body.prodCode.trim() : '';
+      if (!trimmedCode || trimmedCode.length > 10 || !/^[A-Za-z0-9_-]+$/.test(trimmedCode)) {
+        return NextResponse.json(
+          { error: 'Product code is required and must contain only letters, numbers, dashes, or underscores (max 10 characters)' },
+          { status: 400 }
+        );
+      }
+      newProdCode = trimmedCode;
+    }
+
     let description: string | undefined = undefined;
     if (body.description !== undefined) {
       const trimmedDesc = String(body.description).trim();
@@ -177,6 +189,7 @@ export async function PUT(
 
     const updated = await updateProduct({
       prodCode,
+      newProdCode,
       description,
       unit,
       actor,

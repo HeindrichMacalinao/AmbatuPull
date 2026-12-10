@@ -46,6 +46,7 @@ export async function POST(request: Request) {
     const salesDate = typeof body.salesDate === 'string' ? body.salesDate.trim() : '';
     const custNo = typeof body.custNo === 'string' ? body.custNo.trim() : '';
     const empNo = typeof body.empNo === 'string' ? body.empNo.trim() : '';
+    const transNo = typeof body.transNo === 'string' ? body.transNo.trim() : '';
 
     const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(salesDate) ? new Date(`${salesDate}T00:00:00Z`) : null;
     const isValidCalendarDate =
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
     }
 
     const actor = request.headers.get('x-user-email') || request.headers.get('x-user-role') || 'system';
-    const sale = await createSale({ salesDate, custNo, empNo, actor });
+    const sale = await createSale({ salesDate, custNo, empNo, transNo: transNo || undefined, actor });
 
     return NextResponse.json(
       { message: 'Sale created successfully', sale, ...sale },

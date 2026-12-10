@@ -1,0 +1,55 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const root = path.join(__dirname, '..');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+
+test('Next API proxy authenticates requests and protects user administration', () => {
+  const proxy = read('src/proxy.ts');
+  assert.match(proxy, /getAuthenticatedUser\(request\)/);
+  assert.match(proxy, /headers\.set\('x-user-role', user\.role\)/);
+  assert.match(proxy, /userManagementPath && !isAdmin && !selfRightsRead/);
+  assert.match(proxy, /pathname\.startsWith\('\/api\/admin\/'\) && user\.role !== 'Superadmin'/);
+});
+
+test('dashboard uses the server session and does not expose role simulation to users', () => {
+  const dashboard = read('src/app/dashboard/page.tsx');
+  const usersPage = read('src/app/users/page.tsx');
+  assert.match(dashboard, /fetch\('\/api\/auth\/session'/);
+  assert.doesNotMatch(dashboard, /Simulate role perspective|View As:/);
+  assert.match(dashboard, /tab\.id !== 'users'.*currentUser\?\.role === 'Admin'/);
+  assert.match(usersPage, /Checking administrator access/);
+});
+
+test('sales overview opens receipts and reserves its transaction number before submit', () => {
+  const dashboard = read('src/app/dashboard/page.tsx');
+  const sales = read('src/components/SalesManagement.tsx');
+  assert.match(dashboard, /setSalesView\('receipts'\); setActiveTab\('sales'\)/);
+  assert.match(sales, /fetch\("\/api\/sales\/next-number"/);
+  assert.match(sales, /JSON\.stringify\(\{ salesDate, custNo, empNo, transNo: transactionNumber \}\)/);
+  assert.match(sales, /fetch\("\/api\/payments"/);
+  assert.match(sales, /salesCounts/);
+});
+
+test('product price changes remain chronological and HR tables have no action column', () => {
+  const prices = read('src/components/PriceHistoryModal.tsx');
+  assert.match(prices, /'Price', 'History'/);
+  assert.match(prices, /Update Price/);
+  assert.doesNotMatch(prices, /onClick=\{\(\) => openForm\('edit', price\)\}/);
+
+  for (const component of ['EmployeeManagement.tsx', 'JobManagement.tsx', 'DepartmentManagement.tsx']) {
+    assert.doesNotMatch(read(`src/components/${component}`), />ACTIONS<\/th>/);
+  }
+});
+
+test('Supabase migration removes the unit check and provisions safe sale transitions', () => {
+  const migration = read('supabase/migrations/20261210_019_crud_lifecycle_and_sale_numbers.sql');
+  assert.match(migration, /conname IN \('unit_ck', 'chk_product_unit'\)/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.next_sales_transno/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.soft_delete_sale/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.restore_sale/);
+});

@@ -20,7 +20,6 @@ import {
   Key,
   ExternalLink,
   ChevronRight,
-  SlidersHorizontal,
   Server,
   Layers,
   FileText,
@@ -50,30 +49,39 @@ export default function DashboardPage() {
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [activeRole, setActiveRole] = useState<RoleName>('User');
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [salesView, setSalesView] = useState<'orders' | 'receipts'>('orders');
   const [metrics, setMetrics] = useState<any>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(true);
   const [userRights, setUserRights] = useState<string[]>([]);
   const [rightsLoading, setRightsLoading] = useState(true);
+  const [welcomeNotice, setWelcomeNotice] = useState('');
 
   useEffect(() => {
-    // 1. Sync current user from local storage
-    const saved = localStorage.getItem('erp_user');
-    if (saved) {
-      try {
-        const u = JSON.parse(saved);
-        setCurrentUser(u);
-        if (u.role) setActiveRole(u.role);
-      } catch {}
-    }
-
-    // 2. Fetch live metrics
-    fetch('/api/dashboard/metrics')
-      .then((r) => r.json())
-      .then((data) => {
-        setMetrics(data);
-        setLoadingMetrics(false);
+    const controller = new AbortController();
+    fetch('/api/auth/session', { signal: controller.signal, cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.user) throw new Error('Authentication required');
+        setCurrentUser(data.user);
+        setActiveRole(data.user.role);
+        if (Array.isArray(data.rights)) setUserRights(data.rights);
+        const pendingNotice = sessionStorage.getItem('erp_sign_in_notice');
+        if (pendingNotice) {
+          setWelcomeNotice(pendingNotice);
+          sessionStorage.removeItem('erp_sign_in_notice');
+          window.setTimeout(() => setWelcomeNotice(''), 5000);
+        }
+        fetch('/api/dashboard/metrics', { signal: controller.signal })
+          .then((response) => response.json())
+          .then((metricsData) => setMetrics(metricsData))
+          .catch(() => setMetrics(null))
+          .finally(() => setLoadingMetrics(false));
       })
-      .catch(() => setLoadingMetrics(false));
+      .catch(() => {
+        if (!controller.signal.aborted) window.location.replace('/login');
+      });
+
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -202,6 +210,7 @@ export default function DashboardPage() {
 
   const authorizedNavTabs = navTabs.filter(
     (tab) =>
+      (tab.id !== 'users' || currentUser?.role === 'Admin' || currentUser?.role === 'Superadmin') &&
       (tab.id !== 'system' || currentUser?.role === 'Superadmin') &&
       (tab.id !== 'sales' || canUseSales) &&
       (tab.id !== 'reports' || canUseReports)
@@ -245,23 +254,8 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Perspective simulation switcher & direct actions */}
+        {/* Direct actions */}
         <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">View As:</span>
-            <select
-              value={activeRole}
-              onChange={(e) => setActiveRole(e.target.value as RoleName)}
-              className="bg-transparent font-semibold text-slate-900 dark:text-slate-100 focus:outline-none cursor-pointer text-xs"
-              aria-label="Simulate role perspective"
-            >
-              <option value="Superadmin">Superadmin</option>
-              <option value="Admin">Admin</option>
-              <option value="User">User</option>
-            </select>
-          </div>
-
           {(activeRole === 'Admin' || activeRole === 'Superadmin') && (
             <Link
               href="/users"
@@ -273,6 +267,12 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {welcomeNotice && (
+        <div role="status" className="fixed right-4 top-4 z-[80] rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+          {welcomeNotice}
+        </div>
+      )}
 
       {/* Main Layout: Left Sidebar Tabs + Right Workbench Canvas */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -312,7 +312,10 @@ export default function DashboardPage() {
                       type="button"
                       role="tab"
                       aria-selected={isSelected}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        if (tab.id === 'sales') setSalesView('orders');
+                        setActiveTab(tab.id);
+                      }}
                       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition text-left focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isSelected
                           ? 'bg-blue-600 text-white shadow-xs font-semibold'
@@ -377,7 +380,7 @@ export default function DashboardPage() {
                     <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 group-hover:translate-x-0.5 transition" />
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.customersCount || 82}
+                    {loadingMetrics ? '...' : metrics?.customersCount ?? 0}
                   </div>
                   <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>Active accounts in CUSTOMER</span>
@@ -394,7 +397,7 @@ export default function DashboardPage() {
                     <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 group-hover:translate-x-0.5 transition" />
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.productsCount || 57}
+                    {loadingMetrics ? '...' : metrics?.productsCount ?? 0}
                   </div>
                   <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>SKUs with chronological pricing</span>
@@ -402,26 +405,28 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <div
-                  onClick={() => setActiveTab('sales')}
-                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
+                <button
+                  type="button"
+                  onClick={() => { setSalesView('orders'); setActiveTab('sales'); }}
+                  className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
                 >
                   <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
                     <span>Sales Orders</span>
                     <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition" />
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.salesCount || 124}
+                    {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
                   </div>
                   <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>Orders logged in SALES</span>
                     <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 transition" />
                   </div>
-                </div>
+                </button>
 
-                <div
-                  onClick={() => setActiveTab('sales')}
-                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
+                <button
+                  type="button"
+                  onClick={() => { setSalesView('receipts'); setActiveTab('sales'); }}
+                  className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
                 >
                   <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
                     <span>Total Receipts</span>
@@ -430,7 +435,7 @@ export default function DashboardPage() {
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
                     {loadingMetrics
                       ? '...'
-                      : `$${Number(metrics?.totalRevenue || 665326.58).toLocaleString(undefined, {
+                      : `$${Number(metrics?.totalRevenue ?? 0).toLocaleString(undefined, {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })}`}
@@ -439,7 +444,7 @@ export default function DashboardPage() {
                     <span>Revenue logged in PAYMENT</span>
                     <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 transition" />
                   </div>
-                </div>
+                </button>
               </div>
 
               {/* Sprint Roadmap Progress & Quick Launcher Grid */}
@@ -456,7 +461,7 @@ export default function DashboardPage() {
                       </p>
                     </div>
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                      Sprint 1 Complete
+                      Core Modules Delivered · QA Ongoing
                     </span>
                   </div>
 
@@ -471,7 +476,7 @@ export default function DashboardPage() {
                             Sprint 1: System Foundation &amp; 36-Rights RBAC
                           </h3>
                           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                            Active &bull; 100%
+                            Delivered
                           </span>
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
@@ -490,7 +495,7 @@ export default function DashboardPage() {
                             Sprint 2: Customer Registry &amp; Dynamic Pricing Engine
                           </h3>
                           <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                            In Progress
+                            Delivered
                           </span>
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
@@ -508,7 +513,7 @@ export default function DashboardPage() {
                           <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             Sprint 3: Human Resources &amp; RA 10173 Privacy Gating
                           </h3>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Scheduled</span>
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">Delivered</span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                           Personnel profiles, department hierarchy, job codes, and Data Privacy Act salary gating.
@@ -525,7 +530,7 @@ export default function DashboardPage() {
                           <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             Sprint 4: Sales Distribution &amp; Executive BI Reports
                           </h3>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Scheduled</span>
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">Delivered · Validating</span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                           Order transaction lines, auto-pricing derivation, receipt ledgers, and 7 management reports.
@@ -561,13 +566,13 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      <Link
+                      {(activeRole === 'Admin' || activeRole === 'Superadmin') && <Link
                         href="/users"
                         className="w-full flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         <span>Open User Governance Matrix</span>
                         <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      </Link>}
                     </div>
                   </div>
 
@@ -726,7 +731,7 @@ export default function DashboardPage() {
           {/* TAB 5: SALES & ORDERS */}
           {activeTab === 'sales' && (
             <div className="animate-in fade-in">
-              <SalesManagement role={activeRole} user={currentUser} />
+              <SalesManagement role={activeRole} user={currentUser} view={salesView} onViewChange={setSalesView} />
             </div>
           )}
 

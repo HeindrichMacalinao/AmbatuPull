@@ -120,9 +120,11 @@ test('TC-PERM-UI: customer, product, and price controls are guarded by rights', 
     assert.match(productSource + priceSource, new RegExp(right.replace('.', '\\.')));
   }
   assert.match(customerSource, /canDelete/);
-  assert.match(priceSource, /canEdit/);
+  assert.match(priceSource, /canUpdatePrice/);
   assert.match(priceSource, /canDelete/);
-  assert.match(priceSource, /isAdmin &&.*Add Price/);
+  assert.match(priceSource, /Price', 'History/);
+  assert.match(priceSource, /Update Price/);
+  assert.doesNotMatch(priceSource, /onClick=\{\(\) => openForm\('edit', price\)\}/);
 });
 
 test('TC-PERM-GAP-01/02: direct customer DELETE and price POST are forbidden', async () => {
