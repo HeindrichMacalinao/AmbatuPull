@@ -54,9 +54,13 @@ been reviewed against the target project's schema and data.
 For the sale soft-delete flow, apply the reviewed migrations
 `20261210_019_crud_lifecycle_and_sale_numbers.sql` followed by
 `20261210_020_allow_payment_deactivation_for_inactive_sale.sql`, then
-`20261210_021_normalize_payment_receipt_number_case.sql`. Migration 021
+`20261210_021_normalize_payment_receipt_number_case.sql`, and finally
+`20261210_022_align_payment_lifecycle_with_lowercase_schema.sql`. Migration 021
 renames the legacy `PAYMENT."orNo"` field to `PAYMENT."ORNo"` in place when
-needed, preserving existing receipt data. Migration 020
+needed. Migration 022 moves any non-conflicting receipts from the quoted legacy
+table to the lowercase `payment` table and updates the lowercase `salesdetail`
+and `payment` rows together when soft-deleting a sale, preserving both the
+receipt and sales-detail history. Migration 020
 allows an existing payment to be deactivated even if its parent sale is already
 inactive; inserting or reactivating a payment still requires an active sale and
 continues to enforce the balance rules. Verify the table/column contract before
