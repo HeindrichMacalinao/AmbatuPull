@@ -27,6 +27,15 @@ die() {
     exit 1
 }
 
+native_path() {
+    local path="$1"
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$path"
+    else
+        printf '%s' "$path"
+    fi
+}
+
 verify_sqlite_integrity() {
     local db_file="$1"
     [ -f "$db_file" ] || die "SQLite database not found: $db_file"
@@ -81,7 +90,8 @@ case "$MODE" in
 
         OUT_FILE="$BACKUP_DIR/hope_erp_${TS}.sqlite"
         # Uses SQLite online backup API (.backup), never raw file copy
-        sqlite3 "$DB_PATH" ".backup '$OUT_FILE'"
+        OUT_FILE_NATIVE="$(native_path "$OUT_FILE")"
+        sqlite3 "$DB_PATH" ".backup '$OUT_FILE_NATIVE'"
         chmod 600 "$OUT_FILE"
         sha256sum "$OUT_FILE" > "${OUT_FILE}.sha256"
         chmod 600 "${OUT_FILE}.sha256"
@@ -96,13 +106,13 @@ case "$MODE" in
         [ -f "$BACKUP_FILE" ] || die "Backup file not found: $BACKUP_FILE"
         [ ! -e "$TARGET_DB" ] || die "Refusing to overwrite existing database '$TARGET_DB'. Provide a new empty target path."
 
-        if [ -f "${BACKUP_FILE}.sha256" ]; then
-            sha256sum -c "${BACKUP_FILE}.sha256"
-        fi
+        [ -f "${BACKUP_FILE}.sha256" ] || die "Checksum sidecar not found: ${BACKUP_FILE}.sha256"
+        sha256sum -c "${BACKUP_FILE}.sha256"
 
         mkdir -p "$(dirname "$TARGET_DB")"
         TMP_RESTORE="${TARGET_DB}.restoring.${TS}"
-        sqlite3 "$TMP_RESTORE" ".restore '$BACKUP_FILE'"
+        BACKUP_FILE_NATIVE="$(native_path "$BACKUP_FILE")"
+        sqlite3 "$TMP_RESTORE" ".restore '$BACKUP_FILE_NATIVE'"
         verify_sqlite_integrity "$TMP_RESTORE"
         mv "$TMP_RESTORE" "$TARGET_DB"
         chmod 600 "$TARGET_DB"
@@ -116,7 +126,7 @@ case "$MODE" in
 
         verify_pg_health "$DATABASE_URL"
         OUT_FILE="$BACKUP_DIR/hope_erp_pg_${TS}.dump"
-        pg_dump --format=custom --no-owner --no-privileges --file="$OUT_FILE" "$DATABASE_URL"
+        pg_dump --format=custom --no-owner --no-privileges --schema=public --file="$OUT_FILE" "$DATABASE_URL"
         chmod 600 "$OUT_FILE"
         sha256sum "$OUT_FILE" > "${OUT_FILE}.sha256"
         chmod 600 "${OUT_FILE}.sha256"
@@ -130,15 +140,14 @@ case "$MODE" in
         [ -n "${TARGET_DATABASE_URL:-}" ] || die "TARGET_DATABASE_URL environment variable must be set"
         [ -f "$DUMP_FILE" ] || die "Dump file not found: $DUMP_FILE"
 
-        if [ -f "${DUMP_FILE}.sha256" ]; then
-            sha256sum -c "${DUMP_FILE}.sha256"
-        fi
+        [ -f "${DUMP_FILE}.sha256" ] || die "Checksum sidecar not found: ${DUMP_FILE}.sha256"
+        sha256sum -c "${DUMP_FILE}.sha256"
 
         # Refuse restore if TARGET_DATABASE_URL already contains application tables
         EXISTING_TABLES="$(psql "$TARGET_DATABASE_URL" -Atc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE';")"
         [ "$EXISTING_TABLES" = "0" ] || die "Refusing pg-restore: target database public schema is not empty ($EXISTING_TABLES tables found). Use a fresh empty test database."
 
-        pg_restore --no-owner --no-privileges --single-transaction --dbname="$TARGET_DATABASE_URL" "$DUMP_FILE"
+        pg_restore --no-owner --no-privileges --single-transaction --schema=public --dbname="$TARGET_DATABASE_URL" "$DUMP_FILE"
         psql "$TARGET_DATABASE_URL" -v ON_ERROR_STOP=1 -c "ANALYZE;"
         verify_pg_health "$TARGET_DATABASE_URL"
         log "PostgreSQL restore into empty target database verified successfully"

@@ -40,7 +40,7 @@ INSERT INTO SALES(transNo,salesDate,custNo,empNo,status,stamp) VALUES
 ('RPT-004','2026-03-01','C-RP02','E-RP01','Active','TEST S4-DBA-03'),
 ('RPT-005','2026-02-20','C-RP01','E-RP01','Active','TEST S4-DBA-03'),
 ('RPT-006','2026-02-21','C-RP01','E-RP01','Active','TEST S4-DBA-03'),
-('RPT-007','2026-02-22','C-RP01','E-RP01','Inactive','TEST S4-DBA-03'),
+('RPT-007','2026-02-22','C-RP01','E-RP01','Active','TEST S4-DBA-03'),
 ('RPT-009','2026-03-01 23:59:59','C-RP01','E-RP01','Active','TEST S4-DBA-03');
 
 INSERT INTO SALESDETAIL(transNo,prodCode,quantity,status,stamp) VALUES
@@ -53,6 +53,18 @@ INSERT INTO SALESDETAIL(transNo,prodCode,quantity,status,stamp) VALUES
 ('RPT-005','P-RP02',9,'Inactive','TEST S4-DBA-03'),
 ('RPT-006','P-RP01',4,'Inactive','TEST S4-DBA-03'),
 ('RPT-007','P-RP01',10,'Active','TEST S4-DBA-03');
+
+UPDATE SALES
+SET status = 'Inactive', stamp = 'TEST S4-DBA-03 inactive'
+WHERE transNo = 'RPT-007';
+
+INSERT INTO JOB(jobCode,jobDesc,status,stamp) VALUES
+('DEV_LEAD','Report Development Lead','Active','TEST S4-DBA-03'),
+('MGR_SALES','Report Sales Manager','Active','TEST S4-DBA-03');
+
+INSERT INTO DEPARTMENT(deptCode,deptName,status,stamp) VALUES
+('IT','Report Information Technology','Active','TEST S4-DBA-03'),
+('SALES','Report Sales','Active','TEST S4-DBA-03');
 
 INSERT INTO JOBHISTORY(empNo,jobCode,effDate,salary,deptCode,status,stamp) VALUES
 ('E-RP01','DEV_LEAD','2020-01-01',50000,'IT','Active','TEST S4-DBA-03'),

@@ -1,15 +1,20 @@
 -- S3-DBA-06 SQLite plan inspection.
 -- LOCAL/DISPOSABLE BENCHMARK DATABASE ONLY. Do not run on production.
 -- Run ANALYZE first (or use profile_hr_queries.py, which does this on copies).
--- SQLite CLI supports .parameter; all user values are bound, not concatenated.
+-- Values are stored in a temporary table so the script works with SQLite CLI
+-- and Python runners without shell-specific parameter commands.
 
-.parameter init
-.parameter set @likePattern '%Garcia%'
-.parameter set @empNo 'E-001'
-.parameter set @historyEmpNo 'E-000005'
-.parameter set @asOfDate '2026-11-26'
-.parameter set @jobCode 'BJOB-01'
-.parameter set @deptCode 'BDEP-01'
+CREATE TEMP TABLE _verify_params (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT INTO _verify_params (name, value) VALUES
+    ('likePattern', '%Garcia%'),
+    ('empNo', 'E-001'),
+    ('historyEmpNo', 'E-000005'),
+    ('asOfDate', '2026-11-26'),
+    ('jobCode', 'BJOB-01'),
+    ('deptCode', 'BDEP-01');
 
 ANALYZE;
 
@@ -17,28 +22,30 @@ ANALYZE;
 EXPLAIN QUERY PLAN
 SELECT empNo, lastName, firstName, status
 FROM EMPLOYEE
-WHERE status = 'Active' AND lastName LIKE @likePattern;
+WHERE status = 'Active'
+  AND lastName LIKE (SELECT value FROM _verify_params WHERE name = 'likePattern');
 
 -- Exact employee primary-key lookup.
 EXPLAIN QUERY PLAN
 SELECT empNo, lastName, firstName, status
 FROM EMPLOYEE
-WHERE empNo = @empNo;
+WHERE empNo = (SELECT value FROM _verify_params WHERE name = 'empNo');
 
 -- Employee career timeline in descending effective-date order.
 EXPLAIN QUERY PLAN
 SELECT empNo, jobCode, deptCode, salary, effDate, status
 FROM JOBHISTORY
-WHERE empNo = @historyEmpNo AND status = 'Active'
+WHERE empNo = (SELECT value FROM _verify_params WHERE name = 'historyEmpNo')
+  AND status = 'Active'
 ORDER BY effDate DESC;
 
 -- S3-DBA-02 current job/salary as of a caller-supplied date.
 EXPLAIN QUERY PLAN
 SELECT empNo, jobCode, deptCode, salary, effDate
 FROM JOBHISTORY
-WHERE empNo = @empNo
+WHERE empNo = (SELECT value FROM _verify_params WHERE name = 'empNo')
   AND status = 'Active'
-  AND effDate <= @asOfDate
+  AND effDate <= (SELECT value FROM _verify_params WHERE name = 'asOfDate')
 ORDER BY effDate DESC
 LIMIT 1;
 
@@ -51,7 +58,8 @@ WITH ranked AS (
                ORDER BY jh.effDate DESC, jh.jobCode
            ) AS rn
     FROM JOBHISTORY AS jh
-    WHERE jh.status = 'Active' AND jh.effDate <= @asOfDate
+    WHERE jh.status = 'Active'
+      AND jh.effDate <= (SELECT value FROM _verify_params WHERE name = 'asOfDate')
 )
 SELECT e.empNo, r.jobCode, j.jobDesc, r.deptCode,
        d.deptName, r.salary, r.effDate
@@ -62,7 +70,7 @@ LEFT JOIN DEPARTMENT AS d ON d.deptCode = r.deptCode
 ORDER BY e.empNo;
 
 -- Child-side FK lookups used by S3-DBA-04 guards.
-EXPLAIN QUERY PLAN SELECT 1 FROM EMPLOYEE WHERE jobCode = @jobCode LIMIT 1;
-EXPLAIN QUERY PLAN SELECT 1 FROM JOBHISTORY WHERE jobCode = @jobCode LIMIT 1;
-EXPLAIN QUERY PLAN SELECT 1 FROM JOBHISTORY WHERE deptCode = @deptCode LIMIT 1;
-EXPLAIN QUERY PLAN SELECT 1 FROM EMPLOYEE WHERE deptCode = @deptCode LIMIT 1;
+EXPLAIN QUERY PLAN SELECT 1 FROM JOBHISTORY
+WHERE jobCode = (SELECT value FROM _verify_params WHERE name = 'jobCode') LIMIT 1;
+EXPLAIN QUERY PLAN SELECT 1 FROM JOBHISTORY
+WHERE deptCode = (SELECT value FROM _verify_params WHERE name = 'deptCode') LIMIT 1;

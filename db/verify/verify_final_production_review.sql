@@ -6,55 +6,72 @@
 --   4. View & trigger inventory check
 
 PRAGMA foreign_keys = ON;
-PRAGMA integrity_check;
--- Expected: ok
 
-PRAGMA foreign_key_check;
--- Expected: 0 rows
+CREATE TEMP TABLE _s4_dba06_assert (
+    ok INTEGER NOT NULL CHECK (ok = 1)
+);
 
--- 1. Core tables check
-SELECT COUNT(*) AS core_table_count
-FROM sqlite_master
-WHERE type = 'table'
-  AND name IN (
-      'CUSTOMER', 'EMPLOYEE', 'DEPARTMENT', 'JOB', 'JOBHISTORY',
-      'PRODUCT', 'PRICEHIST', 'SALES', 'SALESDETAIL', 'PAYMENT',
-      'audit_log', 'app_user'
-  );
--- Expected: 12
+-- 1. Integrity and foreign-key checks
+INSERT INTO _s4_dba06_assert (ok)
+SELECT CASE
+    WHEN (SELECT integrity_check FROM pragma_integrity_check) = 'ok'
+     AND (SELECT COUNT(*) FROM pragma_foreign_key_check) = 0
+    THEN 1 ELSE 0
+END;
 
--- 2. Reporting & security views check
-SELECT COUNT(*) AS core_view_count
-FROM sqlite_master
-WHERE type = 'view'
-  AND name IN (
-      'v_saleline',
-      'v_sales_summary',
-      'v_sales_balance',
-      'v_audit_log_viewer'
-  );
--- Expected: 4
+-- 2. Core tables and reporting/security views
+INSERT INTO _s4_dba06_assert (ok)
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM sqlite_master
+          WHERE type = 'table'
+            AND name IN (
+                'CUSTOMER', 'EMPLOYEE', 'DEPARTMENT', 'JOB', 'JOBHISTORY',
+                'PRODUCT', 'PRICEHIST', 'SALES', 'SALESDETAIL', 'PAYMENT',
+                'audit_log', 'app_user'
+            )) = 12
+     AND (SELECT COUNT(*) FROM sqlite_master
+          WHERE type = 'view'
+            AND name IN (
+                'v_saleline',
+                'v_sales_summary',
+                'v_sales_balance',
+                'v_audit_log_viewer'
+            )) = 4
+    THEN 1 ELSE 0
+END;
 
-SELECT
-    (SELECT COUNT(*) FROM v_saleline) AS saleline_rows,
-    (SELECT COUNT(*) FROM v_sales_summary) AS summary_rows,
-    (SELECT COUNT(*) FROM v_sales_balance) AS balance_rows,
-    (SELECT COUNT(*) FROM v_audit_log_viewer) AS audit_viewer_rows;
+-- Execute every core view so a broken definition fails this verification.
+INSERT INTO _s4_dba06_assert (ok)
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM v_saleline) >= 0
+     AND (SELECT COUNT(*) FROM v_sales_summary) >= 0
+     AND (SELECT COUNT(*) FROM v_sales_balance) >= 0
+     AND (SELECT COUNT(*) FROM v_audit_log_viewer) >= 0
+    THEN 1 ELSE 0
+END;
 
 -- 3. Non-destructive orphan audit across all parent-child relationships
-SELECT
-    (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN EMPLOYEE e ON jh.empNo = e.empNo WHERE e.empNo IS NULL) AS orphan_jh_emp,
-    (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN JOB j ON jh.jobCode = j.jobCode WHERE j.jobCode IS NULL) AS orphan_jh_job,
-    (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN DEPARTMENT d ON jh.deptCode = d.deptCode WHERE d.deptCode IS NULL) AS orphan_jh_dept,
-    (SELECT COUNT(*) FROM PRICEHIST ph LEFT JOIN PRODUCT p ON ph.prodCode = p.prodCode WHERE p.prodCode IS NULL) AS orphan_ph_prod,
-    (SELECT COUNT(*) FROM SALES s LEFT JOIN CUSTOMER c ON s.custNo = c.custNo WHERE c.custNo IS NULL) AS orphan_sales_cust,
-    (SELECT COUNT(*) FROM SALES s LEFT JOIN EMPLOYEE e ON s.empNo = e.empNo WHERE e.empNo IS NULL) AS orphan_sales_emp,
-    (SELECT COUNT(*) FROM SALESDETAIL sd LEFT JOIN SALES s ON sd.transNo = s.transNo WHERE s.transNo IS NULL) AS orphan_sd_sales,
-    (SELECT COUNT(*) FROM SALESDETAIL sd LEFT JOIN PRODUCT p ON sd.prodCode = p.prodCode WHERE p.prodCode IS NULL) AS orphan_sd_prod,
-    (SELECT COUNT(*) FROM PAYMENT p LEFT JOIN SALES s ON p.transNo = s.transNo WHERE s.transNo IS NULL) AS orphan_pay_sales;
--- Expected: 0 across all 9 columns
+INSERT INTO _s4_dba06_assert (ok)
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN EMPLOYEE e ON jh.empNo = e.empNo WHERE e.empNo IS NULL) = 0
+     AND (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN JOB j ON jh.jobCode = j.jobCode WHERE j.jobCode IS NULL) = 0
+     AND (SELECT COUNT(*) FROM JOBHISTORY jh LEFT JOIN DEPARTMENT d ON jh.deptCode = d.deptCode WHERE d.deptCode IS NULL) = 0
+     AND (SELECT COUNT(*) FROM PRICEHIST ph LEFT JOIN PRODUCT p ON ph.prodCode = p.prodCode WHERE p.prodCode IS NULL) = 0
+     AND (SELECT COUNT(*) FROM SALES s LEFT JOIN CUSTOMER c ON s.custNo = c.custNo WHERE c.custNo IS NULL) = 0
+     AND (SELECT COUNT(*) FROM SALES s LEFT JOIN EMPLOYEE e ON s.empNo = e.empNo WHERE e.empNo IS NULL) = 0
+     AND (SELECT COUNT(*) FROM SALESDETAIL sd LEFT JOIN SALES s ON sd.transNo = s.transNo WHERE s.transNo IS NULL) = 0
+     AND (SELECT COUNT(*) FROM SALESDETAIL sd LEFT JOIN PRODUCT p ON sd.prodCode = p.prodCode WHERE p.prodCode IS NULL) = 0
+     AND (SELECT COUNT(*) FROM PAYMENT p LEFT JOIN SALES s ON p.transNo = s.transNo WHERE s.transNo IS NULL) = 0
+    THEN 1 ELSE 0
+END;
 
--- 4. Custom index & trigger counts
-SELECT
-    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%') AS custom_index_count,
-    (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger') AS trigger_count;
+-- 4. Custom index and trigger inventory
+INSERT INTO _s4_dba06_assert (ok)
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM sqlite_master
+          WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%') > 0
+     AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger') > 0
+    THEN 1 ELSE 0
+END;
+
+DROP TABLE _s4_dba06_assert;

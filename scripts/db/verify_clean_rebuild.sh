@@ -39,13 +39,93 @@ fi
 
 run_up() {
     local target_db="$1"
+    sqlite3 "$target_db" <<'SQL'
+CREATE TABLE IF NOT EXISTS _migration_history (
+    migration TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+SQL
+
     for sql_file in "${UP_FILES[@]}"; do
+        migration_name="$(basename "$sql_file")"
+        already_applied="$(sqlite3 "$target_db" "SELECT COUNT(*) FROM _migration_history WHERE migration = '$migration_name';")"
+        [ "$already_applied" = "0" ] || {
+            echo "  -> Skipping already-applied migration: $migration_name"
+            continue
+        }
+
         sqlite3 "$target_db" <<EOF
 PRAGMA foreign_keys = ON;
 .bail on
 .read $sql_file
 EOF
+        sqlite3 "$target_db" "INSERT INTO _migration_history (migration) VALUES ('$migration_name');"
     done
+}
+
+run_down() {
+    local target_db="$1"
+    local down_file="$2"
+    local migration_name
+    migration_name="$(basename "$down_file" .down.sql).sql"
+
+    sqlite3 "$target_db" <<EOF
+PRAGMA foreign_keys = ON;
+.bail on
+.read $down_file
+EOF
+    sqlite3 "$target_db" "DELETE FROM _migration_history WHERE migration = '$migration_name';"
+}
+
+run_verify_sql() {
+    local target_db="$1"
+    local verify_file="$2"
+
+    case "$(basename "$verify_file")" in
+    verify_audit_log.sql)
+        python - "$target_db" "$verify_file" <<'PY'
+import sqlite3
+import sys
+
+db_path, sql_path = sys.argv[1:]
+connection = sqlite3.connect(db_path)
+actor = {"value": "verify@ambatu.local"}
+
+def set_audit_user(value):
+    actor["value"] = value
+    return value
+
+connection.create_function(
+    "audit_user",
+    0,
+    lambda: actor["value"],
+    deterministic=False,
+)
+connection.create_function(
+    "set_audit_user",
+    1,
+    set_audit_user,
+    deterministic=False,
+)
+connection.execute("PRAGMA foreign_keys = ON")
+with open(sql_path, encoding="utf-8") as sql_file:
+    connection.executescript(sql_file.read())
+connection.commit()
+connection.close()
+PY
+        return
+        ;;
+    verify_customer_product_restrict.sql)
+        python tests/verify_customer_product_restrict.py
+        return
+        ;;
+    esac
+
+    sqlite3 "$target_db" <<EOF
+PRAGMA foreign_keys = ON;
+.bail on
+.read $verify_file
+EOF
 }
 
 echo "[2/6] Running UP migrations from empty database (001 -> latest)..."
@@ -58,11 +138,7 @@ mapfile -t DOWN_FILES < <(find "$MIG_DIR" -maxdepth 1 -type f -name '*.down.sql'
 if [ "${#DOWN_FILES[@]}" -gt 0 ]; then
     echo "[4/6] Testing DOWN rollback (${#DOWN_FILES[@]} down scripts) followed by clean UP rebuild..."
     for down_file in "${DOWN_FILES[@]}"; do
-        sqlite3 "$FRESH_DB" <<EOF
-PRAGMA foreign_keys = ON;
-.bail on
-.read $down_file
-EOF
+        run_down "$FRESH_DB" "$down_file"
     done
     run_up "$FRESH_DB"
 else
@@ -79,11 +155,7 @@ FK_OUT="$(sqlite3 "$FRESH_DB" "PRAGMA foreign_keys = ON; PRAGMA foreign_key_chec
 if [ -d "db/verify" ]; then
     for verify_file in $(find "db/verify" -maxdepth 1 -type f -name '*.sql' | sort); do
         echo "  -> Running verify script: $verify_file"
-        sqlite3 "$FRESH_DB" <<EOF
-PRAGMA foreign_keys = ON;
-.bail on
-.read $verify_file
-EOF
+        run_verify_sql "$FRESH_DB" "$verify_file"
     done
 fi
 
@@ -95,11 +167,7 @@ bash scripts/db/backup_restore.sh sqlite-restore "$LATEST_BACKUP" "$RESTORED_DB"
 # Run all verify scripts against the restored DB as well
 if [ -d "db/verify" ]; then
     for verify_file in $(find "db/verify" -maxdepth 1 -type f -name '*.sql' | sort); do
-        sqlite3 "$RESTORED_DB" <<EOF
-PRAGMA foreign_keys = ON;
-.bail on
-.read $verify_file
-EOF
+        run_verify_sql "$RESTORED_DB" "$verify_file"
     done
 fi
 

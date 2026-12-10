@@ -38,16 +38,29 @@ VALUES
     (99001, 'Super', 'Admin', 'sa@ambatu.local', 'TEST_ONLY', 'Superadmin', 'Active', 'CREATED verify'),
     (99002, 'Former', 'Staff', 'old@ambatu.local', 'TEST_ONLY', 'Admin', 'Inactive', 'CREATED verify');
 
+SELECT set_audit_user('sa@ambatu.local');
 INSERT INTO audit_log
     (id, performedBy, action, tableName, recordId, details, timestamp)
 VALUES
     (990001, 'sa@ambatu.local', 'CREATED',       'SALES',    'T-100', '{"after":{"status":"Active"}}',  '2026-11-28 00:00:00'),
-    (990002, 'old@ambatu.local', 'EDITED',       'PAYMENT',  'OR-50', '{"before":{"amount":10},"after":{"amount":20}}', '2026-11-28 01:30:00'),
-    (990003, 'missing@ambatu.local', 'DELETED',  'CUSTOMER', 'C-01',  '{"before":{"status":"Active"}}', '2026-11-28 02:45:00'),
     (990004, 'sa@ambatu.local', 'RESTORED',      'CUSTOMER', 'C-01',  '{"before":{"status":"Inactive"},"after":{"status":"Active"}}', '2026-11-28 03:15:00'),
     (990005, 'sa@ambatu.local', 'RIGHTS_UPDATED','USER',     'U-100', NULL, '2026-11-28 04:00:00'),
     (990006, 'sa@ambatu.local', 'BLOCKED',       'USER',     'U-101', NULL, '2026-11-28 04:15:00'),
     (990007, 'sa@ambatu.local', 'UNBLOCKED',     'USER',     'U-101', NULL, '2026-11-28 04:30:00');
+
+SELECT set_audit_user('old@ambatu.local');
+INSERT INTO audit_log
+    (id, performedBy, action, tableName, recordId, details, timestamp)
+VALUES
+    (990002, 'old@ambatu.local', 'EDITED', 'PAYMENT', 'OR-50',
+     '{"before":{"amount":10},"after":{"amount":20}}', '2026-11-28 01:30:00');
+
+SELECT set_audit_user('missing@ambatu.local');
+INSERT INTO audit_log
+    (id, performedBy, action, tableName, recordId, details, timestamp)
+VALUES
+    (990003, 'missing@ambatu.local', 'DELETED', 'CUSTOMER', 'C-01',
+     '{"before":{"status":"Active"}}', '2026-11-28 02:45:00');
 
 -- 4. Check action classification, left-joined users, and +08:00 formatting.
 SELECT
