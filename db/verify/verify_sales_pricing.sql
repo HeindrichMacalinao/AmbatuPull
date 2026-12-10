@@ -44,7 +44,7 @@ INSERT INTO SALES (transNo, salesDate, custNo, empNo, status, stamp) VALUES
 ('T-AFTER',  '2026-02-20', 'C-T99', 'E-T99', 'Active',   'CREATED verify 2026-11-28'),
 ('T-MULTI',  '2026-02-20', 'C-T99', 'E-T99', 'Active',   'CREATED verify 2026-11-28'),
 ('T-EMPTY',  '2026-02-20', 'C-T99', 'E-T99', 'Active',   'CREATED verify 2026-11-28'),
-('T-INACT',  '2026-02-20', 'C-T99', 'E-T99', 'Inactive', 'CREATED verify 2026-11-28');
+('T-INACT',  '2026-02-20', 'C-T99', 'E-T99', 'Active',   'CREATED verify 2026-11-28');
 
 INSERT INTO SALESDETAIL (transNo, prodCode, quantity, status, stamp) VALUES
 ('T-BEFORE', 'P-T01', 2, 'Active',   'CREATED verify 2026-11-28'),
@@ -54,6 +54,10 @@ INSERT INTO SALESDETAIL (transNo, prodCode, quantity, status, stamp) VALUES
 ('T-MULTI',  'P-T02', 1, 'Active',   'CREATED verify 2026-11-28'),
 ('T-EMPTY',  'P-T01', 5, 'Inactive', 'CREATED verify 2026-11-28'),
 ('T-INACT',  'P-T01', 4, 'Active',   'CREATED verify 2026-11-28');
+
+UPDATE SALES
+SET status = 'Inactive', stamp = 'CREATED verify 2026-11-28 inactive'
+WHERE transNo = 'T-INACT';
 
 -- 4. Verify v_saleline output
 SELECT transNo, prodCode, quantity, unitPrice, lineTotal, priceEffDate, isMissingPrice, status

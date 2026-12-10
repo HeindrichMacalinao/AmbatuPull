@@ -54,6 +54,9 @@ jobs:
           rm -f data/ci_test.db
           node scripts/migrate/index.js up --db=./data/ci_test.db --dir=./migrations
 
+      - name: Verify clean SQLite rebuild and restore
+        run: bash scripts/db/verify_clean_rebuild.sh
+
       - name: Fail if any migration remains pending
         run: |
           python tests/check_pending_migrations.py
