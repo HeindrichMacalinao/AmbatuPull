@@ -53,3 +53,20 @@ test('Supabase migration removes the unit check and provisions safe sale transit
   assert.match(migration, /CREATE OR REPLACE FUNCTION public\.soft_delete_sale/);
   assert.match(migration, /CREATE OR REPLACE FUNCTION public\.restore_sale/);
 });
+
+test('payment cleanup permits deactivation but still validates active payments', () => {
+  const migration = read('supabase/migrations/20261210_020_allow_payment_deactivation_for_inactive_sale.sql');
+  assert.match(migration, /IF NEW\."status" = 'Active' THEN\s+SELECT "status" INTO v_sale_status/);
+  assert.match(migration, /Cannot record or activate payment against an inactive or missing sale/);
+  assert.match(migration, /Overpayment rejected: active payments exceed transaction total/);
+  assert.doesNotMatch(migration, /DROP TRIGGER|DROP TABLE|DELETE FROM/);
+});
+
+test('Supabase migration normalizes the legacy receipt-number column without replacing data', () => {
+  const migration = read('supabase/migrations/20261210_021_normalize_payment_receipt_number_case.sql');
+  assert.match(migration, /column_name = 'ORNo'/);
+  assert.match(migration, /column_name = 'orNo'/);
+  assert.match(migration, /RENAME COLUMN "orNo" TO "ORNo"/);
+  assert.match(migration, /NOTIFY pgrst, 'reload schema'/);
+  assert.doesNotMatch(migration, /DROP TABLE|DELETE FROM/);
+});
