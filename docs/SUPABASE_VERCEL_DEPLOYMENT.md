@@ -51,6 +51,15 @@ contract. Do not run those legacy migrations against an existing project or
 assume they provision a compatible new project. Apply only migrations that have
 been reviewed against the target project's schema and data.
 
+For the sale soft-delete flow, apply the reviewed migrations
+`20261210_019_crud_lifecycle_and_sale_numbers.sql` followed by
+`20261210_020_allow_payment_deactivation_for_inactive_sale.sql`. The latter
+allows an existing payment to be deactivated even if its parent sale is already
+inactive; inserting or reactivating a payment still requires an active sale and
+continues to enforce the balance rules. Verify the table/column contract before
+applying either migration. Do not apply every file in `supabase/migrations/` to
+an existing project as a batch.
+
 ### Step 3: Copy API Credentials
 Go to **Project Settings** -> **API** and copy:
 - **Project URL** (`NEXT_PUBLIC_SUPABASE_URL`)
