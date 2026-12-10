@@ -52,6 +52,8 @@ export default function DashboardPage() {
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [metrics, setMetrics] = useState<any>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(true);
+  const [userRights, setUserRights] = useState<string[]>([]);
+  const [rightsLoading, setRightsLoading] = useState(true);
 
   useEffect(() => {
     // 1. Sync current user from local storage
@@ -73,6 +75,55 @@ export default function DashboardPage() {
       })
       .catch(() => setLoadingMetrics(false));
   }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.role !== 'User') {
+      setUserRights([]);
+      setRightsLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setRightsLoading(true);
+    fetch(`/api/users/${currentUser.userId}/rights`, { signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Failed to load permissions');
+        setUserRights(Array.isArray(data.grantedRights) ? data.grantedRights : []);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setUserRights([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRightsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [currentUser]);
+
+  const hasUserRight = (right: string) =>
+    userRights.includes(right) || userRights.includes('*');
+  const canUseSales =
+    activeRole !== 'User' ||
+    (!rightsLoading && (
+      hasUserRight('sale.add') ||
+      hasUserRight('sale.edit') ||
+      hasUserRight('sale.delete') ||
+      hasUserRight('saledetail.view') ||
+      hasUserRight('saledetail.add') ||
+      hasUserRight('saledetail.edit') ||
+      hasUserRight('saledetail.delete')
+    ));
+  const canUseReports =
+    activeRole !== 'User' ||
+    (!rightsLoading && userRights.some((right) => right.startsWith('report.') || right === '*'));
+
+  useEffect(() => {
+    if (activeTab === 'sales' && !canUseSales) setActiveTab('overview');
+    if (activeTab === 'reports' && !canUseReports) setActiveTab('overview');
+  }, [activeTab, canUseReports, canUseSales]);
 
   // Tab definitions
   const navTabs: {
@@ -150,7 +201,10 @@ export default function DashboardPage() {
   ];
 
   const authorizedNavTabs = navTabs.filter(
-    (tab) => tab.id !== 'system' || currentUser?.role === 'Superadmin'
+    (tab) =>
+      (tab.id !== 'system' || currentUser?.role === 'Superadmin') &&
+      (tab.id !== 'sales' || canUseSales) &&
+      (tab.id !== 'reports' || canUseReports)
   );
 
   const groupedTabs = {
@@ -686,7 +740,7 @@ export default function DashboardPage() {
           {/* TAB 7: REPORTS */}
           {activeTab === 'reports' && (
             <div className="animate-in fade-in">
-              <ReportsManagement />
+              <ReportsManagement role={activeRole} user={currentUser} />
             </div>
           )}
 

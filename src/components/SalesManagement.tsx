@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Search,
   ShoppingCart,
+  Trash2,
   X,
 } from "lucide-react";
 import type { AppUser, RoleName } from "@/types/erp";
@@ -37,6 +38,16 @@ interface EmployeeOption {
   empNo: string;
   firstName: string | null;
   lastName: string | null;
+  status?: "Active" | "Inactive";
+}
+
+interface SaleDetail {
+  prodCode: string;
+  prodName?: string;
+  description?: string;
+  quantity: number;
+  unitPrice?: number | string;
+  lineTotal?: number | string;
   status?: "Active" | "Inactive";
 }
 
@@ -179,6 +190,13 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rights, setRights] = useState<string[]>([]);
+  const [rightsLoading, setRightsLoading] = useState(role === "User");
+  const [rightsError, setRightsError] = useState(false);
+  const [confirmation, setConfirmation] = useState<SalesRecord | null>(null);
+  const [confirmationSubmitting, setConfirmationSubmitting] = useState(false);
+  const [saleDetails, setSaleDetails] = useState<SaleDetail[]>([]);
+  const [saleDetailsLoading, setSaleDetailsLoading] = useState(false);
+  const [saleDetailsError, setSaleDetailsError] = useState("");
 
   const showToast = useCallback((type: "success" | "error", message: string) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -193,23 +211,73 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
   useEffect(() => {
     if (role !== "User" || !user?.userId) {
       setRights([]);
+      setRightsLoading(false);
+      setRightsError(false);
       return;
     }
     const controller = new AbortController();
+    setRightsLoading(true);
+    setRightsError(false);
     fetch(`/api/users/${user.userId}/rights`, { signal: controller.signal })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Failed to load permissions");
         setRights(Array.isArray(data.grantedRights) ? data.grantedRights : []);
+        setRightsLoading(false);
       })
       .catch((caught: unknown) => {
         if (caught instanceof Error && caught.name === "AbortError") return;
         setRights([]);
+        setRightsError(true);
+        setRightsLoading(false);
       });
     return () => controller.abort();
   }, [role, user?.userId]);
 
-  const canAddSale = isAdmin || rights.includes("sale.add") || rights.includes("*");
+  const hasRight = (right: string) =>
+    rights.includes(right) || rights.includes("*");
+  const canAddSale =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("sale.add"));
+  const canEditSale =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("sale.edit"));
+  const canDeleteSale =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("sale.delete"));
+  const canViewSaleDetails =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("saledetail.view"));
+  const canAddSaleDetail =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("saledetail.add"));
+  const canEditSaleDetail =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("saledetail.edit"));
+  const canDeleteSaleDetail =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      role === "User" &&
+      hasRight("saledetail.delete"));
 
   const loadSales = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -240,6 +308,60 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
     void loadSales(controller.signal);
     return () => controller.abort();
   }, [loadSales]);
+
+  const loadSaleDetails = useCallback(async (transNo: string, signal?: AbortSignal) => {
+    setSaleDetailsLoading(true);
+    setSaleDetailsError("");
+    try {
+      const response = await fetch(`/api/sales/${encodeURIComponent(transNo)}/details`, {
+        headers: requestHeaders(role, user),
+        signal,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || data.message || "Failed to load sale details");
+      const records = data.details ?? data.records;
+      if (!Array.isArray(records)) throw new Error("The sale details API returned an invalid response.");
+      setSaleDetails(records);
+    } catch (caught: unknown) {
+      if (caught instanceof Error && caught.name === "AbortError") return;
+      setSaleDetails([]);
+      setSaleDetailsError(caught instanceof Error ? caught.message : "Failed to load sale details");
+    } finally {
+      if (!signal?.aborted) setSaleDetailsLoading(false);
+    }
+  }, [role, user]);
+
+  const openSaleDetails = (sale: SalesRecord) => {
+    if (!canViewSaleDetails) return;
+    setDetailsSale(sale);
+    void loadSaleDetails(sale.transNo);
+  };
+
+  const closeSaleDetails = () => {
+    setDetailsSale(null);
+    setSaleDetails([]);
+    setSaleDetailsError("");
+  };
+
+  const confirmDeleteSale = async () => {
+    if (!confirmation || confirmationSubmitting || !canDeleteSale) return;
+    setConfirmationSubmitting(true);
+    try {
+      const response = await fetch(`/api/sales/${encodeURIComponent(confirmation.transNo)}`, {
+        method: "DELETE",
+        headers: requestHeaders(role, user),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || data.message || "Failed to delete sale");
+      setConfirmation(null);
+      showToast("success", data.message || "Sale deleted successfully.");
+      await loadSales();
+    } catch (caught: unknown) {
+      showToast("error", caught instanceof Error ? caught.message : "Failed to delete sale");
+    } finally {
+      setConfirmationSubmitting(false);
+    }
+  };
 
   const loadLookups = useCallback(async () => {
     setLookupsLoading(true);
@@ -352,6 +474,16 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
 
   return (
     <div className="space-y-5">
+      {role === "User" && rightsLoading && (
+        <p role="status" className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+          Loading sales permissions…
+        </p>
+      )}
+      {role === "User" && rightsError && (
+        <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          Sales permissions could not be loaded. Restricted actions are unavailable.
+        </p>
+      )}
       {toast && (
         <div
           role="status"
@@ -420,7 +552,15 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
 
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
         {loading ? (
-          <div className="p-10 text-center text-sm text-slate-500">Loading sales records...</div>
+          <div role="status" aria-label="Loading sales records" className="space-y-3 p-5">
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className="grid grid-cols-5 gap-3">
+                {[0, 1, 2, 3, 4].map((column) => (
+                  <div key={column} className="h-10 animate-pulse rounded-md bg-slate-100 motion-reduce:animate-none dark:bg-slate-800" />
+                ))}
+              </div>
+            ))}
+          </div>
         ) : error ? (
           <div className="p-10 text-center">
             <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">{error}</p>
@@ -483,10 +623,25 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
                         </>
                       )}
                       <td className="whitespace-nowrap px-4 py-3">
-                        <button type="button" onClick={() => setDetailsSale(sale)} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40">
-                          <Eye className="h-3.5 w-3.5" />
-                          Details
-                        </button>
+                        <div className="flex items-center justify-end gap-1">
+                          {canViewSaleDetails && (
+                            <button type="button" onClick={() => openSaleDetails(sale)} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-blue-400 dark:hover:bg-blue-950/40">
+                              <Eye className="h-3.5 w-3.5" />
+                              Details
+                            </button>
+                          )}
+                          {canDeleteSale && sale.status !== "Inactive" && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmation(sale)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                              aria-label={`Delete sale ${sale.transNo}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -564,7 +719,7 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
       )}
 
       {detailsSale && (
-        <Modal title={`Sale ${detailsSale.transNo}`} onClose={() => setDetailsSale(null)}>
+        <Modal title={`Sale ${detailsSale.transNo}`} onClose={closeSaleDetails}>
           <dl className="grid grid-cols-1 gap-4 px-5 py-5 sm:grid-cols-2">
             {[
               ["Transaction", detailsSale.transNo],
@@ -580,9 +735,77 @@ export default function SalesManagement({ role, user }: SalesManagementProps) {
               </div>
             ))}
           </dl>
+          {canViewSaleDetails && (
+            <div className="border-t border-slate-200 px-5 py-4 dark:border-slate-700">
+              <h3 className="mb-3 text-sm font-bold text-slate-900 dark:text-slate-100">Sale Details</h3>
+              {saleDetailsLoading ? (
+                <div role="status" aria-label="Loading sale details" className="space-y-2">
+                  {[0, 1, 2].map((row) => (
+                    <div key={row} className="h-10 animate-pulse rounded-md bg-slate-100 motion-reduce:animate-none dark:bg-slate-800" />
+                  ))}
+                </div>
+              ) : saleDetailsError ? (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                  <p>{saleDetailsError}</p>
+                  <button type="button" onClick={() => void loadSaleDetails(detailsSale.transNo)} className="mt-2 font-semibold underline">
+                    Try again
+                  </button>
+                </div>
+              ) : saleDetails.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-sm text-slate-500 dark:border-slate-700">
+                  No sale details available.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
+                  <table className="min-w-full text-sm">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60">
+                      <tr>
+                        {["Product", "Quantity", "Unit Price", "Line Total"].map((heading) => (
+                          <th key={heading} className="px-3 py-2 text-left text-xs font-bold uppercase text-slate-500">{heading}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {saleDetails.map((detail) => (
+                        <tr key={detail.prodCode}>
+                          <td className="px-3 py-2 text-slate-700 dark:text-slate-200">{detail.prodName || detail.description || detail.prodCode}</td>
+                          <td className="px-3 py-2 text-slate-700 dark:text-slate-200">{detail.quantity}</td>
+                          <td className="px-3 py-2 text-slate-700 dark:text-slate-200">{formatMoney(detail.unitPrice)}</td>
+                          <td className="px-3 py-2 text-slate-700 dark:text-slate-200">{formatMoney(detail.lineTotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {(canAddSaleDetail || canEditSaleDetail || canDeleteSaleDetail) && (
+                <p className="mt-3 text-xs text-slate-500">
+                  Sale detail controls are available only within the permission granted by the existing backend.
+                </p>
+              )}
+            </div>
+          )}
           <div className="flex justify-end border-t border-slate-200 px-5 py-4 dark:border-slate-700">
-            <button type="button" onClick={() => setDetailsSale(null)} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+            <button type="button" onClick={closeSaleDetails} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
               Close
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {confirmation && (
+        <Modal title="Delete Sale" onClose={() => !confirmationSubmitting && setConfirmation(null)}>
+          <div className="px-5 py-5">
+            <p className="text-sm text-slate-700 dark:text-slate-200">
+              Soft-delete sale <strong>{confirmation.transNo}</strong>? It will be marked inactive and will no longer be available as an active sale.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4 dark:border-slate-700">
+            <button type="button" onClick={() => setConfirmation(null)} disabled={confirmationSubmitting} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">
+              Cancel
+            </button>
+            <button type="button" onClick={() => void confirmDeleteSale()} disabled={confirmationSubmitting} className="h-10 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60">
+              {confirmationSubmitting ? "Deleting…" : "Delete Sale"}
             </button>
           </div>
         </Modal>

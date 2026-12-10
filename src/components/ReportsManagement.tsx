@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Download, Printer } from 'lucide-react';
+import type { AppUser, RoleName } from '@/types/erp';
 
 type ReportId =
   | 'top_customers'
@@ -127,7 +128,12 @@ function formatCell(key: string, value: unknown): string {
   return String(value);
 }
 
-export default function ReportsManagement() {
+interface ReportsManagementProps {
+  role: RoleName;
+  user: AppUser | null;
+}
+
+export default function ReportsManagement({ role, user }: ReportsManagementProps) {
   const today = useMemo(getTodayInManila, []);
   const [availableReports, setAvailableReports] = useState<ReportId[] | null>(null);
   const [activeReport, setActiveReport] = useState<ReportId | null>(null);
@@ -147,6 +153,40 @@ export default function ReportsManagement() {
   const [error, setError] = useState('');
   const [accessError, setAccessError] = useState('');
   const [serviceNotice, setServiceNotice] = useState('');
+  const [rights, setRights] = useState<string[]>([]);
+  const [rightsLoading, setRightsLoading] = useState(role === 'User');
+  const [rightsError, setRightsError] = useState(false);
+
+  useEffect(() => {
+    if (role !== 'User' || !user?.userId) {
+      setRights([]);
+      setRightsLoading(false);
+      setRightsError(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setRightsLoading(true);
+    setRightsError(false);
+    fetch(`/api/users/${user.userId}/rights`, { signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Failed to load permissions');
+        setRights(Array.isArray(data.grantedRights) ? data.grantedRights : []);
+        setRightsLoading(false);
+      })
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === 'AbortError') return;
+        setRights([]);
+        setRightsError(true);
+        setRightsLoading(false);
+      });
+    return () => controller.abort();
+  }, [role, user?.userId]);
+
+  const hasRight = (right: string) => rights.includes(right) || rights.includes('*');
+  const isAdmin = role === 'Admin' || role === 'Superadmin';
+  const canViewReports = isAdmin || (!rightsLoading && !rightsError && role === 'User' && rights.some((right) => right.startsWith('report.') || right === '*'));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -253,6 +293,23 @@ export default function ReportsManagement() {
       : '';
   const employeeLabel = (employee: ReportRow) =>
     `${String(employee.lastName || '')}, ${String(employee.firstName || '')} (${String(employee.empNo || '')})`;
+  const reportRightById: Record<ReportId, string> = {
+    top_customers: 'report.top_customers',
+    product_master_list: 'report.product_master',
+    top_products: 'report.top_products',
+    active_employees: 'report.active_emp',
+    all_employees: 'report.all_emp',
+    employee_job_history: 'report.emp_job_history',
+    top_sales: 'report.top_sales',
+  };
+  const canExportAndPrint =
+    isAdmin ||
+    (!rightsLoading &&
+      !rightsError &&
+      activeReport !== null &&
+      hasRight(reportRightById[activeReport]) &&
+      (activeReport !== 'employee_job_history' ||
+        hasRight('jobhistory.view')));
   const activeColumns = activeReport
     ? COLUMNS[activeReport].filter(
         (column) =>
@@ -336,9 +393,18 @@ export default function ReportsManagement() {
         </p>
       </header>
 
-      {loadingReports ? (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-sm text-slate-500">
-          Loading report permissions…
+      {role === 'User' && (rightsLoading || loadingReports) ? (
+        <div role="status" aria-label="Loading reports" className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+          <div className="h-5 w-48 animate-pulse rounded bg-slate-100 motion-reduce:animate-none dark:bg-slate-800" />
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className="h-12 animate-pulse rounded-lg bg-slate-100 motion-reduce:animate-none dark:bg-slate-800" />
+            ))}
+          </div>
+        </div>
+      ) : role === 'User' && !canViewReports ? (
+        <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          You do not have permission to view reports.
         </div>
       ) : availableReports?.length ? (
         <>
@@ -379,22 +445,22 @@ export default function ReportsManagement() {
                 )}
               </div>
               <div className="flex gap-2">
-                <button
+                {canExportAndPrint && <button
                   type="button"
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <Printer className="h-4 w-4" />
                   Print
-                </button>
-                <button
+                </button>}
+                {canExportAndPrint && <button
                   type="button"
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
                 >
                   <Download className="h-4 w-4" />
                   Save as PDF
-                </button>
+                </button>}
               </div>
             </div>
 
@@ -484,12 +550,23 @@ export default function ReportsManagement() {
             </div>
 
             {loadingData ? (
-              <div className="py-10 text-center text-sm text-slate-500" role="status">
-                Loading {reportTitle.toLowerCase()}…
+              <div role="status" aria-label={`Loading ${reportTitle}`} className="space-y-3 py-2">
+                <div className="h-8 animate-pulse rounded bg-slate-100 motion-reduce:animate-none dark:bg-slate-800" />
+                {[0, 1, 2, 3, 4].map((row) => (
+                  <div key={row} className="h-10 animate-pulse rounded bg-slate-50 motion-reduce:animate-none dark:bg-slate-800/60" />
+                ))}
               </div>
             ) : error ? (
               <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
-                {error}
+                <p className="font-semibold">Unable to load report data</p>
+                <p className="mt-1">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => setAppliedFilters((current) => ({ ...current }))}
+                  className="mt-3 rounded-md border border-red-300 px-3 py-1.5 font-semibold hover:bg-red-100"
+                >
+                  Try again
+                </button>
               </div>
             ) : activeReport === 'employee_job_history' && !selectedEmployee ? (
               <div className="py-10 text-center text-sm text-slate-500">
