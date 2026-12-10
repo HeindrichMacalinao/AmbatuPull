@@ -29,10 +29,6 @@ BEGIN
         RAISE EXCEPTION 'Payment lifecycle migration blocked; lowercase schema is missing: %', missing_columns;
     END IF;
 
-    ALTER TABLE public.sales ALTER COLUMN stamp TYPE varchar(100);
-    ALTER TABLE public.salesdetail ALTER COLUMN stamp TYPE varchar(100);
-    ALTER TABLE public.payment ALTER COLUMN stamp TYPE varchar(100);
-
     IF to_regclass('public."PAYMENT"') IS NOT NULL THEN
         SELECT count(*) INTO orphaned_receipts
         FROM public."PAYMENT" legacy_payment

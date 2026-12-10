@@ -80,4 +80,5 @@ test('Supabase payment reads and sale deletion use the lowercase lifecycle table
   assert.match(migration, /UPDATE public\.payment[\s\S]*?SET is_deleted = true/);
   assert.match(migration, /UPDATE public\.sales AS sale[\s\S]*?SET is_deleted = true/);
   assert.match(migration, /ON CONFLICT \(orno\) DO NOTHING/);
+  assert.doesNotMatch(migration, /ALTER TABLE .*ALTER COLUMN stamp TYPE/);
 });
