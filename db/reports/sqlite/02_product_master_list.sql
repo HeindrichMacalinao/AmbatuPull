@@ -21,4 +21,5 @@ LEFT JOIN PRICEHIST ph
          AND ph2.effDate <= date(:as_of_date)
    )
 WHERE p.status = 'Active'
+  AND date(:as_of_date) IS NOT NULL
 ORDER BY p.description ASC, p.prodCode ASC;

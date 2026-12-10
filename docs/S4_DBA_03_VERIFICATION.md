@@ -29,7 +29,9 @@ Verified:
 - Employee with no history is retained by the LEFT JOIN.
 - Top N returns exactly N rows and uses stable tie-breakers.
 - Inclusive single-day date boundary, an end-date `23:59:59` timestamp, and reversed range behavior.
-- Top N values 0, -1, and 101 fail closed in the SQL template; application validator rejects them.
+- Top N values 0, -1, 101, fractional values, exponent notation, whitespace, and leading-zero strings fail closed in all three SQL templates; the application validator also rejects non-canonical values.
+- A NULL as-of date returns no rows from the Product Master List query.
+- Reports 1, 3, and 7 use the active sales date-range index on a representative 50,000-row SQLite fixture and avoid materializing all `v_saleline` rows.
 - `SALES` has no stored total column.
 - No duplicate `(prodCode, effDate)` PRICEHIST pairs in the test data.
 - Foreign-key and SQLite integrity checks pass.
@@ -44,7 +46,7 @@ Command:
 node --test tests/s4_dba03_report_params.test.cjs
 ```
 
-Result: **PASS — 4 tests, 0 failures.**
+Result: **PASS — 4 tests, 0 failures.** Coverage includes year-zero date rejection and strict Top N input forms.
 
 ### 3. SQL verification script
 
@@ -70,7 +72,7 @@ More importantly, the supplied PostgreSQL base schema snapshot is incompatible w
 
 ### Other
 
-- `npm test` was not run; this patch's isolated SQLite and Node parameter tests are the tests reported above.
+- `npm test` — **PASS**, 205 passed, 0 failed, 15 skipped. The focused SQLite report suite and Node parameter tests above also passed.
 - The Student Guide §3.7 and Figures 28–34 were not supplied, so figure-specific column labels and sorting could not be checked.
 - No production database was accessed or modified.
-- No GitHub branch or pull request was created.
+- GitHub branch and pull request status are managed separately from these local verification results.

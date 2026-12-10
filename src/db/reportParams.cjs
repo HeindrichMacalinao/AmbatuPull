@@ -9,6 +9,9 @@ function validateIsoDate(value, fieldName) {
   if (typeof value !== 'string' || !ISO_DATE_RE.test(value)) {
     throw new TypeError(`${fieldName} must be an ISO date in YYYY-MM-DD format`);
   }
+  if (value.startsWith('0000-')) {
+    throw new RangeError(`${fieldName} must be a real calendar date`);
+  }
   const parsed = new Date(`${value}T00:00:00.000Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
     throw new RangeError(`${fieldName} must be a real calendar date`);
@@ -30,7 +33,12 @@ function validateAsOfDate(asOfDate) {
 }
 
 function validateTopN(value) {
-  const parsed = typeof value === 'number' ? value : Number(value);
+  const isIntegerString = typeof value === 'string' && /^[1-9]\d{0,2}$/.test(value);
+  const parsed = typeof value === 'number'
+    ? value
+    : isIntegerString
+      ? Number(value)
+      : NaN;
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TOP_N) {
     throw new RangeError(`topN must be an integer between 1 and ${MAX_TOP_N}`);
   }

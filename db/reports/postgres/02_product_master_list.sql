@@ -16,4 +16,5 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) ph ON TRUE
 WHERE p."status" = 'Active'
+  AND $1::date IS NOT NULL
 ORDER BY p."description" ASC, p."prodCode" ASC;

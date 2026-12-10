@@ -86,17 +86,25 @@ SELECT 'historical price values', CASE WHEN
 -- 3. The full-row customer/product/active-sales reconciliation (no Top N limit).
 INSERT INTO _s4_dba03_assertions
 SELECT 'customer/product/active-sales totals reconcile', CASE WHEN
-    (SELECT ROUND(SUM(transactionTotal),2) FROM v_sales_summary
-     WHERE transNo LIKE 'RPT-%'
-       AND salesDate >= '2026-01-31' AND salesDate < date('2026-03-01','+1 day')) = 112.00
+    (SELECT ROUND(SUM(customer_total),2) FROM (
+        SELECT custNo, ROUND(SUM(transactionTotal),2) AS customer_total
+        FROM v_sales_summary
+        WHERE transNo LIKE 'RPT-%'
+          AND salesDate >= '2026-01-31' AND salesDate < date('2026-03-01','+1 day')
+        GROUP BY custNo
+    )) = 112.00
     AND (SELECT ROUND(COALESCE(SUM(l.lineTotal),0),2)
          FROM v_sales_summary vs JOIN v_saleline l
            ON l.transNo=vs.transNo AND l.status='Active'
          WHERE vs.transNo LIKE 'RPT-%'
            AND vs.salesDate >= '2026-01-31' AND vs.salesDate < date('2026-03-01','+1 day')) = 112.00
-    AND (SELECT ROUND(SUM(transactionTotal),2) FROM v_sales_summary
-         WHERE transNo LIKE 'RPT-%'
-           AND salesDate >= '2026-01-31' AND salesDate < date('2026-03-01','+1 day')) = 112.00
+    AND (SELECT ROUND(SUM(sales_total),2) FROM (
+        SELECT transNo, ROUND(SUM(transactionTotal),2) AS sales_total
+        FROM v_sales_summary
+        WHERE transNo LIKE 'RPT-%'
+          AND salesDate >= '2026-01-31' AND salesDate < date('2026-03-01','+1 day')
+        GROUP BY transNo
+    )) = 112.00
     THEN 1 ELSE 0 END;
 
 -- 4. Missing-price line is visible and flagged; its known priced line remains in the partial amount.

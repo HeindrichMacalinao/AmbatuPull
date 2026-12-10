@@ -12,8 +12,8 @@ The SQL files are query templates, not stored procedures. Execute them from a tr
 | # | File | Parameters | Behavior |
 |---|---|---|---|
 | 1 | `01_top_customers.sql` | `start_date`, `end_date`, `top_n` | Historical inactive customers remain visible; NULL customer is grouped as Unassigned. |
-| 2 | `02_product_master_list.sql` | `as_of_date` | Active products only; latest Active price effective on or before the supplied business date. |
-| 3 | `03_top_products.sql` | `start_date`, `end_date`, `top_n` | Historical inactive products remain visible; sums active lines from `v_saleline`. |
+| 2 | `02_product_master_list.sql` | `as_of_date` | Active products only; latest Active price effective on or before the supplied business date. NULL as-of dates return no rows; the application validator rejects malformed dates. |
+| 3 | `03_top_products.sql` | `start_date`, `end_date`, `top_n` | Historical inactive products remain visible; sums active lines using the historical price rule. |
 | 4 | `04_active_employees.sql` | none | Requires `status='Active'` and no separation date; soft-deleted employees are excluded. |
 | 5 | `05_all_employees.sql` | none | Includes all employees, including inactive and separated employees. |
 | 6 | `06_employee_job_history.sql` | `emp_no` | Full history including inactive history rows; LEFT JOIN preserves employee with no history. |
@@ -21,13 +21,13 @@ The SQL files are query templates, not stored procedures. Execute them from a tr
 
 ## Parameter contract
 
-- `start_date`, `end_date`, `as_of_date`: ISO calendar date `YYYY-MM-DD`.
+- `start_date`, `end_date`, `as_of_date`: non-NULL ISO calendar date `YYYY-MM-DD` with year 0001 or later.
 - Date ranges are inclusive. The query uses `salesDate >= start_date` and `salesDate < end_date + 1 day`, so a timestamp value later on the end date is included without wrapping the indexed column in a date function.
 - Reject `start_date > end_date` before query execution.
-- `top_n`: integer from 1 through 100 inclusive. Reject 0, negative, fractional, non-numeric, and values above 100 before query execution.
+- `top_n`: integer from 1 through 100 inclusive. Accept only integer values or canonical digit strings; reject exponent notation, whitespace, leading-zero strings, 0, negative, fractional, non-numeric, and values above 100 before query execution.
 - `emp_no`: trimmed nonblank string, maximum 10 characters (matching the project schema).
 - `as_of_date`: supply today's date in the application's business timezone (Asia/Manila for the deployed business context) rather than relying on a database server's timezone.
-- PostgreSQL uses exact `numeric` arithmetic. SQLite `DECIMAL` columns have NUMERIC affinity rather than a strict fixed-point storage type; these reports reuse the S4-DBA-01 line totals and round to two decimal places. Moving SQLite money to integer minor units would require a separate schema/data migration and is not introduced here.
+- PostgreSQL uses exact `numeric` arithmetic. SQLite `DECIMAL` columns have NUMERIC affinity rather than a strict fixed-point storage type; SQLite reports apply the S4-DBA-01 historical price rule and round line totals to two decimal places. Moving SQLite money to integer minor units would require a separate schema/data migration and is not introduced here.
 - `src/db/reportParams.cjs` validates the request parameters. Its return values must still be passed as bound parameters to the SQL driver.
 
 SQLite binds named parameters (`:start_date`, `:end_date`, `:top_n`, `:as_of_date`, `:emp_no`). PostgreSQL binds positional parameters (`$1`, `$2`, `$3`).
@@ -36,11 +36,11 @@ SQLite binds named parameters (`:start_date`, `:end_date`, `:top_n`, `:as_of_dat
 
 Reports 1, 3, and 7 use the same base population and price rules:
 
-1. `v_sales_summary` supplies Active SALES only and counts Active SALESDETAIL rows via its `LEFT JOIN` condition.
-2. `v_saleline` supplies the historical price/line total selected by S4-DBA-01. Report 3 joins only active lines and active sales.
-3. `transactionTotal` is the sum of available priced line totals. A missing-price line is not converted to a zero-priced line: the S4-DBA-01 view returns NULL for its line total and exposes `missingPriceCount` / `hasMissingPrice`.
+1. Reports 1, 3, and 7 restrict Active SALES by the supplied date range first. SQLite uses a materialized eligible-sales CTE so the partial date index is applied before line pricing; PostgreSQL reports continue to use the S4-DBA-01 security-invoker views.
+2. The SQLite report CTEs use the same latest-Active-PRICEHIST-on-or-before-sale-date rule as `v_saleline`, and only count Active SALESDETAIL rows. Report 3 prices each eligible line once rather than joining `v_saleline` on top of `v_sales_summary`.
+3. `transactionTotal` is the sum of available priced line totals. A missing-price line is not converted to a zero-priced line: its line total remains NULL and the reports expose `missingPriceCount` / `hasMissingPrice`.
 4. Because the approved policy is partial totals, all three monetary reports include the known line amounts but expose missing-price counts/flags. Do not present a flagged amount as a complete total.
-5. Reconciliation is performed over **all rows**, before Top N limiting: `SUM(Top Customers.salesAmount) = SUM(Top Products.salesAmount) = SUM(v_sales_summary.transactionTotal)` for the same date range, subject to the same active-sale/active-line and historical-price rules. The verification script tests this invariant.
+5. Reconciliation is performed over **all rows**, before Top N limiting: `SUM(Top Customers.salesAmount) = SUM(Top Products.salesAmount) = SUM(Top Sales.salesAmount)` for the same date range, subject to the same active-sale/active-line and historical-price rules. The verification script tests this invariant.
 6. Top N uses exactly N rows (or fewer if fewer rows exist), with stable secondary sort keys: customer (`custNo`, Unassigned last), product (`prodCode`), and sales (`transNo`). Ties at the cutoff are not expanded.
 
 Inactive customers and products are not filtered from historical sales reports. Their status is returned for context. Product Master List remains Active-only.
@@ -60,10 +60,10 @@ Do not invent or seed new `rights` rows as part of this database-only ticket. Ma
 
 The S4-DBA-03 migration adds:
 
-- Active SALES date/customer/transaction index for the shared date-window population.
+- Active SALES date/customer/transaction index for the shared date-window population used directly by SQLite Reports 1, 3, and 7.
 - Active SALESDETAIL transaction/product/quantity covering index for summary and product aggregation.
 - PRICEHIST `(prodCode, status, effDate DESC)` access path for latest-active-price lookup; SQLite appends `unitPrice` to cover the projection, PostgreSQL uses `INCLUDE (unitPrice)`.
-- Partial active employee directory index for `status='Active' AND separation_date IS NULL`.
+- Partial active employee directory index for `status='Active' AND sepDate IS NULL` in SQLite and `"status"='Active' AND "dateSeparated" IS NULL` in PostgreSQL.
 
 The existing S3-DBA-01 `JOBHISTORY(empNo, effDate, status)` index is reused for Report 6. The full-history report intentionally includes inactive history rows and exposes their status. If the UI also needs a single current/as-of position card, reuse the existing `src/db/employeePositionAsOf.cjs` helper rather than duplicating its tie and salary-authorization rules. `v_sales_balance` is not used: payment and balance data are outside these seven report definitions and must not affect sales totals. No separate index is added for the unfiltered all-employees report because a full directory read is expected and the extra write/storage cost is not justified by this query shape. Top N aggregation still sorts grouped totals; an ordinary index cannot precompute dynamic date-range aggregates.
 

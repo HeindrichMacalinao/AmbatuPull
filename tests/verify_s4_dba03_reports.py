@@ -3,6 +3,7 @@
 from __future__ import annotations
 import sqlite3
 import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,6 +131,48 @@ def verify_historical_migration_cycle() -> None:
         conn.close()
 
 
+def verify_report_date_window_plans() -> None:
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        for migration in (
+            "migrations/001_init_core_schema.sql",
+            "migrations/008_active_hr_views_indexes.sql",
+            "migrations/012_sales_pricing_views.sql",
+            "migrations/013_payment_ledger_balance.sql",
+            "migrations/014_executive_bi_report_indexes.sql",
+        ):
+            run_sql(conn, migration)
+        conn.execute("INSERT INTO CUSTOMER(custNo,custName,status,stamp) VALUES('C-PLAN','Plan Customer','Active','TEST')")
+        conn.execute("INSERT INTO EMPLOYEE(empNo,lastName,firstName,hireDate,status,stamp) VALUES('E-PLAN','Plan','Employee','2020-01-01','Active','TEST')")
+        first_date = date(2000, 1, 1)
+        conn.executemany(
+            "INSERT INTO SALES(transNo,salesDate,custNo,empNo,status,stamp) VALUES(?,?,?,?,?,?)",
+            (
+                (f"PL{i:08d}", (first_date + timedelta(days=i % 9000)).isoformat(),
+                 "C-PLAN", "E-PLAN", "Active" if i % 2 else "Inactive", "TEST")
+                for i in range(50_000)
+            ),
+        )
+        conn.execute("ANALYZE")
+        params = {"start_date": "2024-01-01", "end_date": "2024-01-31", "top_n": 10}
+        for report in (
+            "db/reports/sqlite/01_top_customers.sql",
+            "db/reports/sqlite/03_top_products.sql",
+            "db/reports/sqlite/07_top_sales.sql",
+        ):
+            sql = (ROOT / report).read_text(encoding="utf-8")
+            plan = " | ".join(
+                row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params)
+            )
+            expect("idx_s4_sales_active_date_customer" in plan and "salesDate>?" in plan and "salesDate<?" in plan,
+                   f"{Path(report).name} uses the active sales date-range index on representative data")
+            expect("MATERIALIZE v_saleline" not in plan,
+                   f"{Path(report).name} avoids materializing all v_saleline rows")
+    finally:
+        conn.close()
+
+
 def verify_historical_report_suite() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
@@ -167,6 +210,8 @@ def verify_historical_report_suite() -> None:
                "historical SQLite Top Products flags missing price")
         expect(any(r["prodCode"] == "P-RP01" and float(r["currentUnitPrice"]) == 12.0 for r in current_products),
                "historical SQLite Product Master List query executes")
+        expect(rows(conn, "db/reports/sqlite/02_product_master_list.sql", {"as_of_date": None}) == [],
+               "historical SQLite Product Master List returns no rows for NULL as-of date")
         expect({r["empNo"] for r in active_employees} == {"E-RP01", "E-RP04"}
                and len(all_employees) >= 4, "historical SQLite Active/All Employee reports execute")
         expect(any(r["empNo"] == "E-RP04" and r["hasJobHistory"] == 0
@@ -252,6 +297,8 @@ def main() -> None:
                    and float(current_by_code["P-RP01"]["currentUnitPrice"]) == 12.0
                    and current_by_code["P-RP01"]["currentPriceEffDate"] == "2026-02-01",
                    "Product Master List uses latest active price on/before as-of date and active products only")
+            expect(rows(conn, "db/reports/sqlite/02_product_master_list.sql", {"as_of_date": None}) == [],
+                   "Product Master List returns no rows for a NULL as-of date")
 
             active_employees = rows(conn, "db/reports/sqlite/04_active_employees.sql")
             all_employees = rows(conn, "db/reports/sqlite/05_all_employees.sql")
@@ -275,9 +322,14 @@ def main() -> None:
             expect([r["transNo"] for r in one_day] == ["RPT-002"], "inclusive single-day date boundary is included")
             reversed_range = rows(conn, "db/reports/sqlite/07_top_sales.sql", {"start_date": "2026-03-02", "end_date": "2026-03-01", "top_n": 10})
             expect(reversed_range == [], "reversed date range returns no rows (application validator rejects it)")
-            for bad_n in (0, -1, 101):
-                bad = rows(conn, "db/reports/sqlite/07_top_sales.sql", {**params, "top_n": bad_n})
-                expect(bad == [], f"invalid Top N {bad_n} fails closed at SQL template")
+            for report in (
+                "db/reports/sqlite/01_top_customers.sql",
+                "db/reports/sqlite/03_top_products.sql",
+                "db/reports/sqlite/07_top_sales.sql",
+            ):
+                for bad_n in (0, -1, 101, 1.5, "1.5", "1e2", " 1", "01"):
+                    bad = rows(conn, report, {**params, "top_n": bad_n})
+                    expect(bad == [], f"{Path(report).name} rejects invalid Top N {bad_n!r}")
 
             stored_total_cols = [r[1] for r in conn.execute("PRAGMA table_info('SALES')") if "total" in r[1].lower()]
             expect(not stored_total_cols, "SALES has no stored total column")
@@ -291,6 +343,7 @@ def main() -> None:
         finally:
             conn.close()
     verify_historical_migration_cycle()
+    verify_report_date_window_plans()
     verify_historical_report_suite()
 
 
