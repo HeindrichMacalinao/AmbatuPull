@@ -34,6 +34,7 @@ import ProductManagement from '@/components/ProductManagement';
 import HumanResourcesManagement from '@/components/HumanResourcesManagement';
 import SalesManagement from '@/components/SalesManagement';
 import ReportsManagement from '@/components/ReportsManagement';
+import AuditLogViewer from '@/components/AuditLogViewer';
 
 type DashboardTab =
   | 'overview'
@@ -148,10 +149,14 @@ export default function DashboardPage() {
     },
   ];
 
+  const authorizedNavTabs = navTabs.filter(
+    (tab) => tab.id !== 'system' || currentUser?.role === 'Superadmin'
+  );
+
   const groupedTabs = {
-    Operations: navTabs.filter((t) => t.group === 'Operations'),
-    'Catalog & Supply': navTabs.filter((t) => t.group === 'Catalog & Supply'),
-    'Governance & BI': navTabs.filter((t) => t.group === 'Governance & BI'),
+    Operations: authorizedNavTabs.filter((t) => t.group === 'Operations'),
+    'Catalog & Supply': authorizedNavTabs.filter((t) => t.group === 'Catalog & Supply'),
+    'Governance & BI': authorizedNavTabs.filter((t) => t.group === 'Governance & BI'),
   };
 
   return (
@@ -686,57 +691,9 @@ export default function DashboardPage() {
           )}
 
           {/* TAB 8: SYSTEM ARCHITECTURE */}
-          {activeTab === 'system' && (
+          {activeTab === 'system' && currentUser?.role === 'Superadmin' && (
             <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Database className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  Hope Relational Core &amp; Dual-Engine Architecture
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  PostgreSQL Supabase Cloud + Local Relational SQLite persistence
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Core Schema (10 Relational Tables)
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 text-xs font-mono text-slate-700 dark:text-slate-300">
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">app_user</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">role</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">module</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">rights</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">user_permission</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">CUSTOMER</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PRODUCT</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PRICEHIST</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">SALES</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PAYMENT</span>
-                  </div>
-                </div>
-
-                <div className="p-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Verification Status
-                  </h3>
-                  <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>928 baseline records verified against HopeDB audit baseline</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>All 9 foreign key constraints active and rejecting orphaned INSERTs</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>Append-only triggers recording changes with timestamp &amp; user audit</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <AuditLogViewer />
             </div>
           )}
         </main>

@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getAuditLogs } from '@/lib/erp-db';
+import { getAuditFilterOptions, getAuditLogs, getUsers } from '@/lib/erp-db';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 
 export async function GET(request: Request) {
   try {
-    const role = request.headers.get('x-user-role');
-    if (!role) {
+    const user = await getAuthenticatedUser(request);
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized: authentication required' }, { status: 401 });
     }
-    if (role !== 'Superadmin') {
+    if (user.role !== 'Superadmin') {
       return NextResponse.json({ error: 'Forbidden: Superadmin access required' }, { status: 403 });
     }
 
@@ -23,7 +24,18 @@ export async function GET(request: Request) {
       limit: Number(searchParams.get('limit') || 25),
     });
 
-    return NextResponse.json(result);
+    const users = await getUsers();
+    const { tableNames } = await getAuditFilterOptions();
+
+    return NextResponse.json({
+      ...result,
+      users: users.map((item) => ({
+        userId: item.userId,
+        name: `${item.firstName} ${item.lastName}`.trim(),
+        email: item.email,
+      })),
+      tableNames,
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || 'Failed to retrieve audit logs' },
