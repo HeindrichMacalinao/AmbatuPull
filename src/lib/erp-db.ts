@@ -3536,6 +3536,47 @@ export async function recordPayment({
 }
 
 export async function getProductMasterReport() {
+  if (isSupabaseConfigured()) {
+    const supabase = getAdminClient();
+    const today = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const [{ data: products, error: prodErr }, { data: prices, error: priceErr }] = await Promise.all([
+      supabase
+        .from('product')
+        .select('prodCode, description, unit')
+        .eq('status', 'Active')
+        .order('prodCode', { ascending: true }),
+      supabase
+        .from('pricehist')
+        .select('prodCode, unitPrice, effDate')
+        .eq('status', 'Active')
+        .lte('effDate', today)
+        .order('effDate', { ascending: false }),
+    ]);
+    if (prodErr) throw new Error(prodErr.message);
+    if (priceErr) throw new Error(priceErr.message);
+
+    const latestPriceByProd = new Map<string, number>();
+    for (const p of prices || []) {
+      if (!latestPriceByProd.has(p.prodCode)) {
+        latestPriceByProd.set(p.prodCode, Number(p.unitPrice));
+      }
+    }
+
+    const items = (products || []).map((r: any) => ({
+      prodCode: r.prodCode,
+      description: r.description ?? null,
+      unit: r.unit ?? null,
+      currentPrice: latestPriceByProd.has(r.prodCode) ? latestPriceByProd.get(r.prodCode)! : null,
+    }));
+
+    return {
+      reportTitle: 'Product Master List',
+      generatedAt: new Date().toISOString(),
+      rows: items,
+      total: items.length,
+    };
+  }
+
   const db = getSqliteDb();
   const rows = db
     .prepare(
@@ -3571,6 +3612,34 @@ export async function getProductMasterReport() {
 }
 
 export async function getActiveEmployeesReport() {
+  if (isSupabaseConfigured()) {
+    const supabase = getAdminClient();
+    const { data, error } = await supabase
+      .from('employee')
+      .select('empNo, lastName, firstName, hireDate, sepDate')
+      .eq('status', 'Active')
+      .order('lastName', { ascending: true })
+      .order('firstName', { ascending: true })
+      .order('empNo', { ascending: true });
+    if (error) throw new Error(error.message);
+
+    const rows = (data || [])
+      .filter((r: any) => !r.sepDate || String(r.sepDate).trim() === '')
+      .map((r: any) => ({
+        empNo: r.empNo,
+        lastName: r.lastName,
+        firstName: r.firstName,
+        hireDate: r.hireDate,
+      }));
+
+    return {
+      reportTitle: 'Active Employees Report',
+      generatedAt: new Date().toISOString(),
+      rows,
+      total: rows.length,
+    };
+  }
+
   const db = getSqliteDb();
   const rows = db
     .prepare(
@@ -3591,6 +3660,25 @@ export async function getActiveEmployeesReport() {
 }
 
 export async function getAllEmployeesReport() {
+  if (isSupabaseConfigured()) {
+    const supabase = getAdminClient();
+    const { data, error } = await supabase
+      .from('employee')
+      .select('empNo, lastName, firstName, hireDate, sepDate, status')
+      .order('lastName', { ascending: true })
+      .order('firstName', { ascending: true })
+      .order('empNo', { ascending: true });
+    if (error) throw new Error(error.message);
+
+    const rows = data || [];
+    return {
+      reportTitle: 'All Employees Report',
+      generatedAt: new Date().toISOString(),
+      rows,
+      total: rows.length,
+    };
+  }
+
   const db = getSqliteDb();
   const rows = db
     .prepare(
