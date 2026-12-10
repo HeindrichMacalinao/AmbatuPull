@@ -3519,3 +3519,119 @@ export async function recordPayment({
     remainingBalance: Math.round((remainingBalance - roundedAmount) * 100) / 100,
   };
 }
+
+export async function getProductMasterReport() {
+  const db = getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT p.prodCode, p.description, p.unit,
+              (
+                SELECT ph.unitPrice
+                FROM PRICEHIST ph
+                WHERE ph.prodCode = p.prodCode
+                  AND ph.status = 'Active'
+                  AND ph.effDate <= date('now')
+                ORDER BY ph.effDate DESC
+                LIMIT 1
+              ) AS currentPrice
+       FROM PRODUCT p
+       WHERE p.status = 'Active'
+       ORDER BY p.prodCode ASC`
+    )
+    .all() as any[];
+
+  const items = rows.map((r) => ({
+    prodCode: r.prodCode,
+    description: r.description ?? null,
+    unit: r.unit ?? null,
+    currentPrice: r.currentPrice !== null && r.currentPrice !== undefined ? Number(r.currentPrice) : null,
+  }));
+
+  return {
+    reportTitle: 'Product Master List',
+    generatedAt: new Date().toISOString(),
+    rows: items,
+    total: items.length,
+  };
+}
+
+export async function getActiveEmployeesReport() {
+  const db = getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT empNo, lastName, firstName, gender, birthDate, hireDate
+       FROM EMPLOYEE
+       WHERE status = 'Active'
+         AND (sepDate IS NULL OR TRIM(sepDate) = '')
+       ORDER BY lastName ASC, firstName ASC`
+    )
+    .all() as any[];
+
+  return {
+    reportTitle: 'Active Employees Report',
+    generatedAt: new Date().toISOString(),
+    rows,
+    total: rows.length,
+  };
+}
+
+export async function getAllEmployeesReport() {
+  const db = getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT empNo, lastName, firstName, gender, birthDate, hireDate, sepDate, status
+       FROM EMPLOYEE
+       ORDER BY empNo ASC`
+    )
+    .all() as any[];
+
+  return {
+    reportTitle: 'All Employees Report',
+    generatedAt: new Date().toISOString(),
+    rows,
+    total: rows.length,
+  };
+}
+
+export async function getEmployeeJobHistoryReport(empNo: string) {
+  const db = getSqliteDb();
+  const trimmedNo = empNo.trim();
+  const emp = db
+    .prepare('SELECT empNo, lastName, firstName, hireDate, sepDate, status FROM EMPLOYEE WHERE empNo = ?')
+    .get(trimmedNo) as any;
+
+  if (!emp) {
+    const err = new Error('Employee not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT jh.effDate, jh.jobCode, j.jobDesc, jh.deptCode, d.deptName, jh.salary, jh.status
+       FROM JOBHISTORY jh
+       LEFT JOIN JOB j ON j.jobCode = jh.jobCode
+       LEFT JOIN DEPARTMENT d ON d.deptCode = jh.deptCode
+       WHERE jh.empNo = ? AND jh.status = 'Active'
+       ORDER BY jh.effDate DESC`
+    )
+    .all(trimmedNo) as any[];
+
+  const history = rows.map((r) => ({
+    effDate: r.effDate,
+    jobCode: r.jobCode,
+    jobDesc: r.jobDesc ?? null,
+    deptCode: r.deptCode ?? null,
+    deptName: r.deptName ?? null,
+    salary: r.salary !== null && r.salary !== undefined ? Number(r.salary) : null,
+    status: r.status,
+  }));
+
+  return {
+    reportTitle: 'Employee Job History Report',
+    generatedAt: new Date().toISOString(),
+    employee: emp,
+    rows: history,
+    total: history.length,
+  };
+}
