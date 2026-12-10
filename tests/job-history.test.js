@@ -180,7 +180,6 @@ test('job history lists salary progression newest-first and selects the latest p
     /salary_nonnegative|CHECK constraint failed/
   );
 });
-
 test('job history entries can be soft-deleted and restored independently', (t) => {
   const db = createDatabase(t);
   seedReferences(db);
