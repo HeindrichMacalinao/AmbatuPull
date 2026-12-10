@@ -217,3 +217,70 @@ test('job history entries can be soft-deleted and restored independently', (t) =
     ['2022-01-01', '2021-01-01']
   );
 });
+
+test('audit log migration creates a safe actor view and preserves append-only history', (t) => {
+  const db = createDatabase(t);
+  const userId = db
+    .prepare(
+      `INSERT INTO app_user
+         (firstName, lastName, email, passwordHash, role, status, stamp)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run('Audit', 'Admin', 'audit-admin@example.invalid', 'TEST_ONLY', 'Superadmin', 'Active', 'CREATED test')
+    .lastInsertRowid;
+
+  const insertAudit = db.prepare(
+    `INSERT INTO audit_log
+       (created_at, user_id, table_name, record_pk, action, old_values, new_values, stamp)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const auditId = insertAudit.run(
+    '2026-11-28 00:00:00',
+    userId,
+    'SALES',
+    'T-100',
+    'INSERT',
+    null,
+    '{"status":"Active"}',
+    'CREATED test'
+  ).lastInsertRowid;
+  const actor = db
+    .prepare('SELECT * FROM v_audit_log_viewer WHERE audit_id = ?')
+    .get(auditId);
+
+  assert.equal(actor.actor_name, 'Audit Admin');
+  assert.equal(actor.actor_email, 'audit-admin@example.invalid');
+  assert.equal(actor.actor_role, 'Superadmin');
+  assert.equal(actor.is_orphaned_user, 0);
+  assert.equal(actor.action_category, 'CREATED');
+  assert.equal(actor.formatted_timestamp_mnl, '2026-11-28 08:00:00 PHT');
+  assert.equal(actor.actor_username, null);
+
+  const orphanId = insertAudit.run(
+    '2026-11-28 01:00:00',
+    99999,
+    'CUSTOMER',
+    'C-01',
+    'PURGE_X',
+    null,
+    null,
+    'CREATED test'
+  ).lastInsertRowid;
+  const orphan = db
+    .prepare('SELECT actor_name, is_orphaned_user, action_category FROM v_audit_log_viewer WHERE audit_id = ?')
+    .get(orphanId);
+  assert.equal(orphan.actor_name, '[DELETED OR SYSTEM USER]');
+  assert.equal(orphan.is_orphaned_user, 1);
+  assert.equal(orphan.action_category, 'UNKNOWN');
+
+  assert.throws(
+    () => db.prepare('UPDATE audit_log SET action = ? WHERE audit_id = ?').run('DELETE', auditId),
+    /append-only/
+  );
+  assert.throws(
+    () => db.prepare('DELETE FROM audit_log WHERE audit_id = ?').run(auditId),
+    /append-only/
+  );
+  const viewColumns = db.prepare('PRAGMA table_info(v_audit_log_viewer)').all().map(({ name }) => name);
+  assert(!viewColumns.some((name) => /password|hash|token|secret/i.test(name)));
+});

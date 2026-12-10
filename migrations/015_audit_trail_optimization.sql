@@ -5,6 +5,20 @@
 PRAGMA foreign_keys = ON;
 BEGIN;
 
+-- The main migration chain does not create an audit log. Keep the actor ID
+-- nullable and without a foreign key so log history survives user deletion.
+CREATE TABLE IF NOT EXISTS audit_log (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    user_id INTEGER,
+    table_name TEXT NOT NULL,
+    record_pk TEXT,
+    action TEXT NOT NULL,
+    old_values TEXT,
+    new_values TEXT,
+    stamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 1. Required single-column & composite indexes for Superadmin audit filtering
 -- Write-cost trade-off: Each extra index adds 1 B-tree update per audit INSERT,
 -- justified because audit_log is strictly append-only (no UPDATE/DELETE) and Superadmin queries filter by user/table + time.
@@ -18,16 +32,16 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_table_created   ON audit_log (table_nam
 DROP TRIGGER IF EXISTS trg_audit_log_prevent_update;
 CREATE TRIGGER trg_audit_log_prevent_update
 BEFORE UPDATE ON audit_log
-BEGIN
+BEGIN -- trigger body
     SELECT RAISE(ABORT, 'audit_log is append-only: UPDATE operations are prohibited');
-END;
+END; -- trigger delimiter
 
 DROP TRIGGER IF EXISTS trg_audit_log_prevent_delete;
 CREATE TRIGGER trg_audit_log_prevent_delete
 BEFORE DELETE ON audit_log
-BEGIN
+BEGIN -- trigger body
     SELECT RAISE(ABORT, 'audit_log is append-only: DELETE operations are prohibited');
-END;
+END; -- trigger delimiter
 
 -- 3. Security Context Audit Viewer (never exposes password hashes, tokens, or secrets from app_user)
 DROP VIEW IF EXISTS v_audit_log_viewer;
@@ -37,12 +51,12 @@ SELECT
     al.created_at,
     strftime('%Y-%m-%d %H:%M:%S', datetime(al.created_at, '+8 hours')) || ' PHT' AS formatted_timestamp_mnl,
     al.user_id,
-    COALESCE(u.full_name, u.username, '[DELETED OR SYSTEM USER]') AS actor_name,
-    u.username AS actor_username,
+    COALESCE(NULLIF(TRIM(u.firstName || ' ' || u.lastName), ''), '[DELETED OR SYSTEM USER]') AS actor_name,
+    NULL AS actor_username,
     u.email AS actor_email,
     u.role AS actor_role,
     u.status AS actor_status,
-    (u.user_id IS NULL) AS is_orphaned_user,
+    (u.userId IS NULL) AS is_orphaned_user,
     al.table_name AS module_table,
     al.record_pk,
     al.action AS raw_action,
@@ -67,6 +81,6 @@ SELECT
     al.stamp
 FROM audit_log al
 LEFT JOIN app_user u
-    ON al.user_id = u.user_id;
+    ON al.user_id = u.userId;
 
 COMMIT;

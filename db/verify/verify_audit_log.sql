@@ -34,17 +34,17 @@ WHERE LOWER(name) LIKE '%pass%'
    OR LOWER(name) LIKE '%secret%';
 -- Expected: 0
 
--- 3. Insert isolated test users & audit_log entries
-INSERT INTO app_user (user_id, username, full_name, email, role, status, stamp) VALUES
-('U-SA01', 'superadmin_test', 'Super Admin', 'sa@ambatu.local',    'Superadmin', 'Active',   'CREATED verify 2026-11-28'),
-('U-IN01', 'inactive_usr',    'Former Staff','old@ambatu.local',   'Admin',      'Inactive', 'CREATED verify 2026-11-28');
+-- 3. Insert isolated test users & audit_log entries using the application schema.
+INSERT INTO app_user (userId, firstName, lastName, email, passwordHash, role, status, stamp) VALUES
+(99001, 'Super',  'Admin',  'sa@ambatu.local',  'TEST_ONLY', 'Superadmin', 'Active',   'CREATED verify 2026-11-28'),
+(99002, 'Former', 'Staff',  'old@ambatu.local','TEST_ONLY', 'Admin',      'Inactive', 'CREATED verify 2026-11-28');
 
 INSERT INTO audit_log (audit_id, created_at, user_id, table_name, record_pk, action, old_values, new_values, stamp) VALUES
-(990001, '2026-11-28 00:00:00', 'U-SA01', 'SALES',    'T-100', 'INSERT',   NULL, '{"status":"Active"}', 'CREATED verify'),
-(990002, '2026-11-28 01:30:00', 'U-IN01', 'PAYMENT',  'OR-50', 'UPDATE',   '{"amount":10}', '{"amount":20}', 'UPDATED verify'),
-(990003, '2026-11-28 02:45:00', 'U-GHOST','CUSTOMER', 'C-01',  'DELETE',   '{"status":"Active"}', '{"status":"Inactive"}', 'DELETED verify'),
-(990004, '2026-11-28 03:15:00', 'U-SA01', 'CUSTOMER', 'C-01',  'RESTORED', '{"status":"Inactive"}', '{"status":"Active"}', 'RESTORED verify'),
-(990005, '2026-11-28 04:00:00', 'U-SA01', 'SALES',    'T-101', 'PURGE_X',  NULL, NULL, 'CUSTOM verify');
+(990001, '2026-11-28 00:00:00', 99001, 'SALES',    'T-100', 'INSERT',   NULL, '{"status":"Active"}', 'CREATED verify'),
+(990002, '2026-11-28 01:30:00', 99002, 'PAYMENT',  'OR-50', 'UPDATE',   '{"amount":10}', '{"amount":20}', 'UPDATED verify'),
+(990003, '2026-11-28 02:45:00', 99999, 'CUSTOMER', 'C-01',  'DELETE',   '{"status":"Active"}', '{"status":"Inactive"}', 'DELETED verify'),
+(990004, '2026-11-28 03:15:00', 99001, 'CUSTOMER', 'C-01',  'RESTORED', '{"status":"Inactive"}', '{"status":"Active"}', 'RESTORED verify'),
+(990005, '2026-11-28 04:00:00', 99001, 'SALES',    'T-101', 'PURGE_X',  NULL, NULL, 'CUSTOM verify');
 
 -- 4. Verify action classification, orphaned user LEFT JOIN, and Asia/Manila (+08:00) formatting
 SELECT
@@ -71,7 +71,7 @@ ORDER BY created_at DESC, audit_id DESC;
 SELECT COUNT(*) AS combined_filter_matches
 FROM v_audit_log_viewer
 WHERE audit_id BETWEEN 990001 AND 990005
-  AND user_id = 'U-SA01'
+  AND user_id = 99001
   AND module_table = 'SALES'
   AND action_category = 'CREATED'
   AND created_at >= '2026-11-28 00:00:00'
