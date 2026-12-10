@@ -2939,7 +2939,7 @@ export async function getSales({
   const rows = db.prepare(query).all(...params) as any[];
   const sales: SaleRecord[] = rows.map((r) => {
     const empName = [r.firstName, r.lastName].filter(Boolean).join(' ').trim() || null;
-    const totalVal = Number(r.totalAmount || 0);
+    const totalVal = r.status === 'Inactive' ? 0 : Number(r.totalAmount || 0);
     const base: SaleRecord = {
       transNo: r.transNo,
       salesDate: r.salesDate,
@@ -4022,5 +4022,93 @@ export async function getCustomerBalance(custNo: string, role = 'Admin') {
     totalAmount,
     paidAmount,
     balance,
+  };
+}
+
+export async function softDeleteSale({
+  transNo,
+  actor = 'system',
+}: {
+  transNo: string;
+  actor?: string;
+}) {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const existing = db.prepare('SELECT * FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!existing) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (existing.status === 'Inactive') {
+    const err = new Error('Sale transaction is already inactive');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const stamp = formatJobStamp('DELETED', actor);
+  db.prepare("UPDATE SALES SET status = 'Inactive', stamp = ? WHERE transNo = ?").run(
+    stamp,
+    trimmedTrans
+  );
+
+  return {
+    transNo: trimmedTrans,
+    status: 'Inactive',
+    total: 0,
+    totalAmount: 0,
+    stamp,
+  };
+}
+
+export async function restoreSale({
+  transNo,
+  actor = 'system',
+}: {
+  transNo: string;
+  actor?: string;
+}) {
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const existing = db.prepare('SELECT * FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!existing) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (existing.status === 'Active') {
+    const err = new Error('Sale transaction is already active');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const stamp = formatJobStamp('EDITED', actor);
+  db.prepare("UPDATE SALES SET status = 'Active', stamp = ? WHERE transNo = ?").run(
+    stamp,
+    trimmedTrans
+  );
+
+  return {
+    transNo: trimmedTrans,
+    status: 'Active',
+    stamp,
   };
 }
