@@ -4200,3 +4200,106 @@ export async function restoreSale({
     stamp,
   };
 }
+
+export async function getAuditLogs({
+  userId,
+  action,
+  tableName,
+  startDate,
+  endDate,
+  search,
+  page = 1,
+  limit = 25,
+}: {
+  userId?: string;
+  action?: string;
+  tableName?: string;
+  startDate?: string;
+  endDate?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+} = {}) {
+  const db = getSqliteDb();
+  const safePage = Number.isInteger(page) && page > 0 ? page : 1;
+  const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= 100 ? limit : 25;
+  const offset = (safePage - 1) * safeLimit;
+
+  const isDate = (v: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
+  };
+
+  const start = typeof startDate === 'string' && startDate.trim() ? startDate.trim() : null;
+  const end = typeof endDate === 'string' && endDate.trim() ? endDate.trim() : null;
+
+  if (start && !isDate(start)) {
+    const err = new Error('Invalid startDate (expected YYYY-MM-DD)');
+    (err as any).status = 400;
+    throw err;
+  }
+  if (end && !isDate(end)) {
+    const err = new Error('Invalid endDate (expected YYYY-MM-DD)');
+    (err as any).status = 400;
+    throw err;
+  }
+  if (start && end && start > end) {
+    const err = new Error('startDate must be less than or equal to endDate');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const clauses: string[] = [];
+  const params: any[] = [];
+
+  if (userId && userId.trim()) {
+    clauses.push('LOWER(performedBy) LIKE ?');
+    params.push(`%${userId.trim().toLowerCase()}%`);
+  }
+  if (action && action.trim()) {
+    clauses.push('UPPER(action) = ?');
+    params.push(action.trim().toUpperCase());
+  }
+  if (tableName && tableName.trim()) {
+    clauses.push('UPPER(tableName) = ?');
+    params.push(tableName.trim().toUpperCase());
+  }
+  if (start) {
+    clauses.push('timestamp >= ?');
+    params.push(start);
+  }
+  if (end) {
+    clauses.push("timestamp < date(?, '+1 day')");
+    params.push(end);
+  }
+  if (search && search.trim()) {
+    const pattern = `%${search.trim().toLowerCase()}%`;
+    clauses.push(
+      "(LOWER(performedBy) LIKE ? OR LOWER(tableName) LIKE ? OR LOWER(recordId) LIKE ? OR LOWER(COALESCE(details, '')) LIKE ?)"
+    );
+    params.push(pattern, pattern, pattern, pattern);
+  }
+
+  const whereSql = clauses.length > 0 ? 'WHERE ' + clauses.join(' AND ') : '';
+  const countRow = db.prepare(`SELECT COUNT(*) AS total FROM audit_log ${whereSql}`).get(...params) as any;
+  const total = Number(countRow?.total || 0);
+
+  const rows = db
+    .prepare(
+      `SELECT id, performedBy, action, tableName, recordId, details, timestamp
+       FROM audit_log
+       ${whereSql}
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...params, safeLimit, offset) as any[];
+
+  return {
+    logs: rows,
+    total,
+    page: safePage,
+    limit: safeLimit,
+    totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+  };
+}
