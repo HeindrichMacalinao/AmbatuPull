@@ -70,3 +70,14 @@ test('Supabase migration normalizes the legacy receipt-number column without rep
   assert.match(migration, /NOTIFY pgrst, 'reload schema'/);
   assert.doesNotMatch(migration, /DROP TABLE|DELETE FROM/);
 });
+
+test('Supabase payment reads and sale deletion use the lowercase lifecycle tables', () => {
+  const dataAccess = read('src/lib/erp-db.ts');
+  const migration = read('supabase/migrations/20261210_022_align_payment_lifecycle_with_lowercase_schema.sql');
+  assert.match(dataAccess, /\.from\('payment'\)[\s\S]*?select\('orno, paydate, amount, transno, is_deleted, stamp'\)/);
+  assert.doesNotMatch(dataAccess, /\.from\('PAYMENT'\)/);
+  assert.match(migration, /UPDATE public\.salesdetail[\s\S]*?SET is_deleted = true/);
+  assert.match(migration, /UPDATE public\.payment[\s\S]*?SET is_deleted = true/);
+  assert.match(migration, /UPDATE public\.sales AS sale[\s\S]*?SET is_deleted = true/);
+  assert.match(migration, /ON CONFLICT \(orno\) DO NOTHING/);
+});

@@ -109,7 +109,7 @@ async function getSupabaseSaleBalance(
       .select('prodcode, quantity')
       .eq('transno', transNo)
       .eq('is_deleted', false),
-    supabase.from('PAYMENT').select('amount').eq('transNo', transNo).eq('status', 'Active'),
+    supabase.from('payment').select('amount').eq('transno', transNo).eq('is_deleted', false),
   ]);
   if (detailError) throw new Error(`Sale detail balance query failed: ${detailError.message}`);
   if (paymentError) throw new Error(`Payment balance query failed: ${paymentError.message}`);
@@ -927,7 +927,7 @@ export async function getDashboardMetrics(): Promise<{
       supabase.from('customer').select('custno', { count: 'exact', head: true }).eq('is_deleted', false),
       supabase.from('product').select('prodcode', { count: 'exact', head: true }).eq('is_deleted', false),
       supabase.from('sales').select('transno', { count: 'exact', head: true }).eq('is_deleted', false),
-      supabase.from('PAYMENT').select('amount').eq('status', 'Active'),
+      supabase.from('payment').select('amount').eq('is_deleted', false),
       supabase.from('app_user').select('userId', { count: 'exact', head: true }).eq('status', 'Active'),
     ]);
     for (const result of [custRes, prodRes, salesRes, payRes, userRes]) {
@@ -4388,23 +4388,26 @@ export async function getSalePayments({
       throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
     }
     let query = supabase
-      .from('PAYMENT')
-      .select('ORNo, payDate, amount, transNo, status, stamp')
-      .eq('transNo', trimmedTrans)
-      .order('payDate', { ascending: false });
-    if (role === 'User') query = query.eq('status', 'Active');
-    else if (String(status || '').toLowerCase() === 'inactive') query = query.eq('status', 'Inactive');
-    else if (String(status || '').toLowerCase() !== 'all') query = query.eq('status', 'Active');
+      .from('payment')
+      .select('orno, paydate, amount, transno, is_deleted, stamp')
+      .eq('transno', trimmedTrans)
+      .order('paydate', { ascending: false });
+    const normalizedPaymentStatus = String(status || '').toLowerCase();
+    if (role === 'User' || !['inactive', 'all'].includes(normalizedPaymentStatus)) {
+      query = query.eq('is_deleted', false);
+    } else if (normalizedPaymentStatus === 'inactive') {
+      query = query.eq('is_deleted', true);
+    }
     const { data, error } = await query;
     if (error) throw new Error(`Payment query failed: ${error.message}`);
     const payments = (data || []).map((row: any) => {
       const base = {
-        ORNo: row.ORNo,
-        payDate: row.payDate,
+        ORNo: row.orno,
+        payDate: row.paydate,
         amount: Number(row.amount),
-        transNo: row.transNo,
+        transNo: row.transno,
       };
-      return role === 'User' ? base : { ...base, status: row.status, stamp: row.stamp };
+      return role === 'User' ? base : { ...base, status: mapStatus(row.is_deleted), stamp: row.stamp };
     });
     const balance = await getSupabaseSaleBalance(supabase, trimmedTrans, String(sale.salesdate));
     return { transNo: trimmedTrans, payments, total: payments.length, ...balance };
@@ -4471,9 +4474,9 @@ export async function getAllPayments({ role = 'Admin' }: { role?: string } = {})
     const [{ data: paymentRows, error: paymentError }, { data: salesRows, error: salesError }] =
       await Promise.all([
         supabase
-          .from('PAYMENT')
-          .select('ORNo, payDate, amount, transNo, status, stamp')
-          .order('payDate', { ascending: false }),
+          .from('payment')
+          .select('orno, paydate, amount, transno, is_deleted, stamp')
+          .order('paydate', { ascending: false }),
         supabase.from('sales').select('transno, custno, is_deleted'),
       ]);
     if (paymentError) throw new Error(`Payment lookup failed: ${paymentError.message}`);
@@ -4481,18 +4484,18 @@ export async function getAllPayments({ role = 'Admin' }: { role?: string } = {})
     const sales = new Map((salesRows || []).map((sale: any) => [sale.transno, sale]));
     const payments = (paymentRows || [])
       .filter((payment: any) => {
-        const sale: any = sales.get(payment.transNo);
-        return role !== 'User' || (payment.status === 'Active' && sale && !sale.is_deleted);
+        const sale: any = sales.get(payment.transno);
+        return role !== 'User' || (!payment.is_deleted && sale && !sale.is_deleted);
       })
       .map((payment: any) => {
-        const sale: any = sales.get(payment.transNo);
+        const sale: any = sales.get(payment.transno);
         return {
-          ORNo: payment.ORNo,
-          payDate: payment.payDate,
+          ORNo: payment.orno,
+          payDate: payment.paydate,
           amount: Number(payment.amount),
-          transNo: payment.transNo,
+          transNo: payment.transno,
           custNo: sale?.custno ?? null,
-          status: payment.status,
+          status: mapStatus(payment.is_deleted),
           stamp: payment.stamp,
         };
       });
@@ -4559,16 +4562,16 @@ export async function recordPayment({
     }
     const stamp = formatJobStamp('CREATED', actor);
     const { data, error } = await supabase
-      .from('PAYMENT')
+      .from('payment')
       .insert({
-        ORNo: trimmedOR,
-        payDate: trimmedDate,
+        orno: trimmedOR,
+        paydate: trimmedDate,
         amount: roundedAmount,
-        transNo: trimmedTrans,
-        status: 'Active',
+        transno: trimmedTrans,
+        is_deleted: false,
         stamp,
       })
-      .select('ORNo, payDate, amount, transNo, status, stamp')
+      .select('orno, paydate, amount, transno, is_deleted, stamp')
       .single();
     if (error) {
       if (error.code === '23505') {
@@ -4580,11 +4583,11 @@ export async function recordPayment({
       throw new Error(error.message);
     }
     return {
-      ORNo: data.ORNo,
-      payDate: data.payDate,
+      ORNo: data.orno,
+      payDate: data.paydate,
       amount: Number(data.amount),
-      transNo: data.transNo,
-      status: data.status,
+      transNo: data.transno,
+      status: mapStatus(data.is_deleted),
       stamp: data.stamp,
       totalAmount: balance.totalAmount,
       totalPaid: Math.round((balance.totalPaid + roundedAmount) * 100) / 100,
