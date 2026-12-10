@@ -70,8 +70,24 @@ async function listAuditLogs({
   }
 
   if (action && typeof action === 'string' && action.trim()) {
-    params.push(action.trim().toUpperCase());
-    whereClauses.push(`UPPER(action) = $${params.length}`);
+    const normalizedAction = action.trim().toUpperCase();
+    const actionAliases = {
+      CREATED: ['CREATED', 'INSERT'],
+      EDITED: ['EDITED', 'UPDATE', 'RIGHTS_UPDATED', 'BLOCKED', 'UNBLOCKED'],
+      DELETED: ['DELETED', 'DELETE'],
+      RESTORED: ['RESTORED', 'RESTORE'],
+    };
+    const aliases = actionAliases[normalizedAction];
+    if (aliases) {
+      const placeholders = aliases.map((alias) => {
+        params.push(alias);
+        return `$${params.length}`;
+      });
+      whereClauses.push(`UPPER(action) IN (${placeholders.join(', ')})`);
+    } else {
+      params.push(normalizedAction);
+      whereClauses.push(`UPPER(action) = $${params.length}`);
+    }
   }
 
   if (tableName && typeof tableName === 'string' && tableName.trim()) {

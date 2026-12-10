@@ -4496,8 +4496,22 @@ export async function getAuditLogs({
     params.push(`%${userId.trim().toLowerCase()}%`);
   }
   if (action && action.trim()) {
-    clauses.push('UPPER(action) = ?');
-    params.push(action.trim().toUpperCase());
+    const normalizedAction = action.trim().toUpperCase();
+    const actionAliases: Record<string, string[]> = {
+      CREATED: ['CREATED', 'INSERT'],
+      EDITED: ['EDITED', 'UPDATE', 'RIGHTS_UPDATED', 'BLOCKED', 'UNBLOCKED'],
+      DELETED: ['DELETED', 'DELETE'],
+      RESTORED: ['RESTORED', 'RESTORE'],
+    };
+    const aliases = actionAliases[normalizedAction];
+    if (aliases) {
+      const placeholders = aliases.map(() => '?').join(', ');
+      clauses.push(`UPPER(action) IN (${placeholders})`);
+      params.push(...aliases);
+    } else {
+      clauses.push('UPPER(action) = ?');
+      params.push(normalizedAction);
+    }
   }
   if (tableName && tableName.trim()) {
     clauses.push('UPPER(tableName) = ?');
@@ -4539,5 +4553,23 @@ export async function getAuditLogs({
     page: safePage,
     limit: safeLimit,
     totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+  };
+}
+
+export async function getAuditFilterOptions(): Promise<{ tableNames: string[] }> {
+  const db = getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT tableName
+       FROM audit_log
+       WHERE tableName IS NOT NULL AND trim(tableName) <> ''
+       ORDER BY tableName`
+    )
+    .all() as Array<{ tableName: string }>;
+
+  return {
+    tableNames: rows
+      .map((row) => row.tableName)
+      .filter((tableName): tableName is string => typeof tableName === 'string' && tableName.trim() !== ''),
   };
 }
