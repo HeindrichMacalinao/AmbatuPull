@@ -143,6 +143,30 @@ async function recordPayment(req, res, next) {
   }
 }
 
+async function getTransactionBalance(req, res, next) {
+  try {
+    const result = await salesService.getTransactionBalance({
+      transNo: req.params.transNo,
+      requester: req.user,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getCustomerBalance(req, res, next) {
+  try {
+    const result = await salesService.getCustomerBalance({
+      custNo: req.params.custNo,
+      requester: req.user,
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getSales,
   createSale,
@@ -154,4 +178,6 @@ module.exports = {
   deleteSaleDetail,
   getSalePayments,
   recordPayment,
+  getTransactionBalance,
+  getCustomerBalance,
 };
