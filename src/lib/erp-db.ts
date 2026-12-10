@@ -3541,12 +3541,12 @@ export async function getProductMasterReport() {
     const today = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const [{ data: products, error: prodErr }, { data: prices, error: priceErr }] = await Promise.all([
       supabase
-        .from('PRODUCT')
+        .from('product')
         .select('prodCode, description, unit')
         .eq('status', 'Active')
         .order('prodCode', { ascending: true }),
       supabase
-        .from('PRICEHIST')
+        .from('pricehist')
         .select('prodCode, unitPrice, effDate')
         .eq('status', 'Active')
         .lte('effDate', today)
@@ -3615,7 +3615,7 @@ export async function getActiveEmployeesReport() {
   if (isSupabaseConfigured()) {
     const supabase = getAdminClient();
     const { data, error } = await supabase
-      .from('EMPLOYEE')
+      .from('employee')
       .select('empNo, lastName, firstName, hireDate, sepDate')
       .eq('status', 'Active')
       .order('lastName', { ascending: true })
@@ -3663,7 +3663,7 @@ export async function getAllEmployeesReport() {
   if (isSupabaseConfigured()) {
     const supabase = getAdminClient();
     const { data, error } = await supabase
-      .from('EMPLOYEE')
+      .from('employee')
       .select('empNo, lastName, firstName, hireDate, sepDate, status')
       .order('lastName', { ascending: true })
       .order('firstName', { ascending: true })
