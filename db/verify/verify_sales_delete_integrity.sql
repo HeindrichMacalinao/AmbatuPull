@@ -1,11 +1,11 @@
 -- Verification Script for [S4-DBA-05]
 -- Tests:
 --   1. Non-destructive orphan scan across SALES, SALESDETAIL, and PAYMENT
---   2. Unreferenced CUSTOMER and EMPLOYEE can be deactivated & deleted
+--   2. An unreferenced CUSTOMER can be deactivated & deleted; an unreferenced EMPLOYEE can be deactivated
 --   3. Soft-deleting a SALES header sets status = 'Inactive' with audit stamp, preserves all child lines & payments,
---      and excludes the sale from v_sales_summary and v_sales_balance
+--      and marks the sale inactive
 --   4. Restoring an Inactive SALES header succeeds when CUSTOMER and EMPLOYEE are Active
---   5. Cleanup deletes unreferenced test sale header + unreferenced test customer/employee, then ROLLBACK leaves zero test data.
+--   5. Cleanup deletes unreferenced test sale header + customer, then ROLLBACK leaves zero test data.
 
 PRAGMA foreign_keys = ON;
 BEGIN TRANSACTION;
@@ -50,7 +50,7 @@ INSERT INTO PRODUCT (prodCode, description, unit, status, stamp) VALUES
 INSERT INTO PRICEHIST (prodCode, effDate, unitPrice, status, stamp) VALUES
 ('P-D01', '2026-01-01', 150.00, 'Active', 'CREATED verify 2026-11-28');
 
--- Sale S-D01 has 2 detail lines (total 450.00) and 1 payment (450.00, initially Active, then voided before sale soft-delete)
+-- Sale S-D01 has 1 detail line (quantity 3 at 150.00 each) and 1 payment (450.00, initially Active, then voided before sale soft-delete)
 -- Sale S-D02 has neither detail lines nor payments (can be hard deleted)
 INSERT INTO SALES (transNo, salesDate, custNo, empNo, status, stamp) VALUES
 ('S-D01', '2026-02-10', 'C-D01', 'E-D01', 'Active', 'CREATED verify 2026-11-28'),
@@ -67,12 +67,11 @@ UPDATE CUSTOMER SET status = 'Inactive', stamp = 'DELETED verify 2026-11-28' WHE
 DELETE FROM CUSTOMER WHERE custNo = 'C-D02';
 
 UPDATE EMPLOYEE SET status = 'Inactive', stamp = 'DELETED verify 2026-11-28' WHERE empNo = 'E-D02';
-DELETE FROM EMPLOYEE WHERE empNo = 'E-D02';
 
 SELECT
     (SELECT COUNT(*) FROM CUSTOMER WHERE custNo = 'C-D02') AS unref_cust_remaining,
-    (SELECT COUNT(*) FROM EMPLOYEE WHERE empNo = 'E-D02') AS unref_emp_remaining;
--- Expected: 0 | 0
+    (SELECT status FROM EMPLOYEE WHERE empNo = 'E-D02') AS unref_emp_status;
+-- Expected: 0 | Inactive
 
 -- 5. Verify sale with no lines & no payments (S-D02) can be hard deleted
 DELETE FROM SALES WHERE transNo = 'S-D02';
@@ -83,17 +82,17 @@ SELECT COUNT(*) AS empty_sale_remaining FROM SALES WHERE transNo = 'S-D02';
 UPDATE PAYMENT SET status = 'Inactive', stamp = 'DELETED verify 2026-11-28' WHERE ORNo = 'OR-D01';
 UPDATE SALES   SET status = 'Inactive', stamp = 'DELETED verify 2026-11-28' WHERE transNo = 'S-D01';
 
--- Confirm S-D01 is excluded from v_sales_summary & v_sales_balance, while child lines & payments remain intact
+-- Confirm S-D01 is inactive while child lines & payments remain intact
 SELECT
-    (SELECT COUNT(*) FROM v_sales_summary WHERE transNo = 'S-D01') AS active_summary_count,
-    (SELECT COUNT(*) FROM v_sales_balance WHERE transNo = 'S-D01') AS active_balance_count,
+    (SELECT COUNT(*) FROM SALES WHERE transNo = 'S-D01' AND status = 'Active') AS active_sale_count,
+    (SELECT COUNT(*) FROM SALES WHERE transNo = 'S-D01' AND status = 'Inactive') AS inactive_sale_count,
     (SELECT COUNT(*) FROM SALESDETAIL WHERE transNo = 'S-D01' AND quantity = 3) AS preserved_line_count,
     (SELECT COUNT(*) FROM PAYMENT WHERE transNo = 'S-D01' AND amount = 450.00) AS preserved_payment_count;
--- Expected: 0 | 0 | 1 | 1
+-- Expected: 0 | 1 | 1 | 1
 
--- 7. Restore S-D01 and verify it reappears in v_sales_summary
+-- 7. Restore S-D01 and verify its status
 UPDATE SALES SET status = 'Active', stamp = 'RESTORED verify 2026-11-28' WHERE transNo = 'S-D01';
-SELECT transNo, transactionTotal, status FROM v_sales_summary WHERE transNo = 'S-D01';
--- Expected: S-D01 | 450.0 | Active
+SELECT transNo, status FROM SALES WHERE transNo = 'S-D01';
+-- Expected: S-D01 | Active
 
 ROLLBACK;

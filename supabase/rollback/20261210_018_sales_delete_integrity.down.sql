@@ -10,4 +10,7 @@ DROP FUNCTION IF EXISTS public.fn_protect_referenced_employee_sales();
 DROP TRIGGER IF EXISTS trg_customer_protect_referenced ON public."CUSTOMER";
 DROP FUNCTION IF EXISTS public.fn_protect_referenced_customer();
 
+GRANT DELETE ON public."SALES" TO authenticated;
+GRANT DELETE ON public."SALESDETAIL" TO authenticated;
+
 COMMIT;

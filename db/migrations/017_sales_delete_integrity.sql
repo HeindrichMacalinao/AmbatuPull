@@ -1,7 +1,7 @@
 -- [S4-DBA-05] Referential Integrity & Deletion Constraint Verification for Sales, Details, and Payments (SQLite)
 -- Rules:
 --   1. Block hard delete & deactivation (status -> 'Inactive') or PK mutation of CUSTOMER / EMPLOYEE referenced by any SALES header.
---   2. Block hard delete of SALES header that has SALESDETAIL or PAYMENT records (ON DELETE RESTRICT + trigger guard).
+--   2. Block hard delete of SALES headers with children using triggers; existing foreign-key actions are unchanged.
 --   3. Soft-deleting SALES (status -> 'Inactive') preserves child SALESDETAIL and PAYMENT rows untouched (no destructive cascade),
 --      while blocking deactivation if Active payments exist (must void/deactivate payments first).
 --   4. Restoring an Inactive SALES header requires an Active CUSTOMER and Active EMPLOYEE.
@@ -26,7 +26,7 @@ BEGIN -- trigger body
     END; -- case terminator
 END; -- trigger delimiter
 
--- Explicit DELETE guard on CUSTOMER (reinforces ON DELETE RESTRICT even if connection lacks PRAGMA)
+-- Explicit DELETE guard on CUSTOMER, independent of the connection's foreign-key setting.
 DROP TRIGGER IF EXISTS trg_customer_block_delete_referenced;
 CREATE TRIGGER trg_customer_block_delete_referenced
 BEFORE DELETE ON CUSTOMER

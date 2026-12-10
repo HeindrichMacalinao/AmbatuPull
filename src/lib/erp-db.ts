@@ -37,6 +37,13 @@ export function setAuditActor(actor: string) {
   currentAuditActor = actor || 'system';
 }
 
+function throwSqliteTriggerConflict(error: unknown): never {
+  if (error instanceof Error && 'errcode' in error && error.errcode === 1811) {
+    throw Object.assign(error, { status: 409 });
+  }
+  throw error;
+}
+
 export function getSqliteDb(): DatabaseSync {
   if (!sqliteDbInstance) {
     const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
@@ -1574,11 +1581,15 @@ export async function softDeleteCustomer({
   hours = hours % 12 || 12;
   const stamp = `DELETED ${actor} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(hours)}:${pad(now.getMinutes())} ${ampm}`;
 
-  db.prepare(`
-    UPDATE CUSTOMER
-    SET status = 'Inactive', stamp = ?
-    WHERE custNo = ?
-  `).run(stamp, custNo);
+  try {
+    db.prepare(`
+      UPDATE CUSTOMER
+      SET status = 'Inactive', stamp = ?
+      WHERE custNo = ?
+    `).run(stamp, custNo);
+  } catch (error) {
+    throwSqliteTriggerConflict(error);
+  }
 
   return {
     custNo,
@@ -2419,10 +2430,14 @@ export async function softDeleteEmployee({
 
   const stamp = formatJobStamp('DELETED', actor);
 
-  db.prepare("UPDATE EMPLOYEE SET status = 'Inactive', stamp = ? WHERE empNo = ?").run(
-    stamp,
-    trimmedNo
-  );
+  try {
+    db.prepare("UPDATE EMPLOYEE SET status = 'Inactive', stamp = ? WHERE empNo = ?").run(
+      stamp,
+      trimmedNo
+    );
+  } catch (error) {
+    throwSqliteTriggerConflict(error);
+  }
 
   return {
     empNo: trimmedNo,
