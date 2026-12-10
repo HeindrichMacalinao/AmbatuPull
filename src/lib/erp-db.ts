@@ -3650,11 +3650,22 @@ function parseSqliteAnalyticsParams({
   toDate?: string;
   topN?: string | number;
 }) {
+  if (fromDate !== undefined && fromDate !== null && typeof fromDate !== 'string') {
+    const err = new Error('fromDate must be a string (YYYY-MM-DD)');
+    (err as any).status = 400;
+    throw err;
+  }
+  if (toDate !== undefined && toDate !== null && typeof toDate !== 'string') {
+    const err = new Error('toDate must be a string (YYYY-MM-DD)');
+    (err as any).status = 400;
+    throw err;
+  }
+
   const from = typeof fromDate === 'string' && fromDate.trim() ? fromDate.trim() : null;
   const to = typeof toDate === 'string' && toDate.trim() ? toDate.trim() : null;
 
   const isDate = (v: string) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v.startsWith('0000-')) return false;
     const d = new Date(`${v}T00:00:00Z`);
     return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
   };
@@ -3677,7 +3688,12 @@ function parseSqliteAnalyticsParams({
 
   let limit = 10;
   if (topN !== undefined && topN !== null && String(topN).trim() !== '') {
-    const parsed = Number(topN);
+    if (typeof topN === 'boolean' || Array.isArray(topN) || !/^\d+$/.test(String(topN).trim())) {
+      const err = new Error('topN must be an integer between 1 and 100');
+      (err as any).status = 400;
+      throw err;
+    }
+    const parsed = Number(String(topN).trim());
     if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 100) {
       const err = new Error('topN must be an integer between 1 and 100');
       (err as any).status = 400;
@@ -3687,6 +3703,32 @@ function parseSqliteAnalyticsParams({
   }
 
   return { fromDate: from, toDate: to, topN: limit };
+}
+
+function getSqliteUnfilteredGrandTotal(db: any, fromDate: string | null, toDate: string | null) {
+  const clauses = ["s.status = 'Active'", "sd.status = 'Active'"];
+  const params: any[] = [];
+  if (fromDate) {
+    clauses.push('s.salesDate >= ?');
+    params.push(fromDate);
+  }
+  if (toDate) {
+    clauses.push("s.salesDate < date(?, '+1 day')");
+    params.push(toDate);
+  }
+  const row = db
+    .prepare(
+      `SELECT ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+         SELECT ph.unitPrice FROM PRICEHIST ph
+         WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+         ORDER BY ph.effDate DESC LIMIT 1
+       ), 0)), 0), 2) AS grandTotalSales
+       FROM SALES s
+       JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+       WHERE ${clauses.join(' AND ')}`
+    )
+    .get(...params) as any;
+  return Number(row?.grandTotalSales || 0);
 }
 
 export async function getTopCustomersReport({
@@ -3707,14 +3749,15 @@ export async function getTopCustomersReport({
     params.push(filters.fromDate);
   }
   if (filters.toDate) {
-    clauses.push('s.salesDate <= ?');
+    clauses.push("s.salesDate < date(?, '+1 day')");
     params.push(filters.toDate);
   }
   params.push(filters.topN);
 
   const rows = db
     .prepare(
-      `SELECT c.custNo, c.custName,
+      `SELECT COALESCE(s.custNo, 'Unassigned') AS custNo,
+              COALESCE(c.custName, 'Unassigned') AS custName,
               COUNT(DISTINCT s.transNo) AS transactionCount,
               ROUND(COALESCE(SUM(sd.quantity * COALESCE((
                 SELECT ph.unitPrice FROM PRICEHIST ph
@@ -3722,11 +3765,11 @@ export async function getTopCustomersReport({
                 ORDER BY ph.effDate DESC LIMIT 1
               ), 0)), 0), 2) AS totalSales
        FROM SALES s
-       JOIN CUSTOMER c ON c.custNo = s.custNo
+       LEFT JOIN CUSTOMER c ON c.custNo = s.custNo
        JOIN SALESDETAIL sd ON sd.transNo = s.transNo
        WHERE ${clauses.join(' AND ')}
-       GROUP BY c.custNo, c.custName
-       ORDER BY totalSales DESC, c.custNo ASC
+       GROUP BY COALESCE(s.custNo, 'Unassigned'), COALESCE(c.custName, 'Unassigned')
+       ORDER BY totalSales DESC, custNo ASC
        LIMIT ?`
     )
     .all(...params) as any[];
@@ -3738,7 +3781,7 @@ export async function getTopCustomersReport({
     totalSales: Number(r.totalSales || 0),
   }));
 
-  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalSales, 0) * 100) / 100;
+  const grandTotalSales = getSqliteUnfilteredGrandTotal(db, filters.fromDate, filters.toDate);
 
   return {
     reportTitle: 'Top Customers Report',
@@ -3768,7 +3811,7 @@ export async function getTopProductsReport({
     params.push(filters.fromDate);
   }
   if (filters.toDate) {
-    clauses.push('s.salesDate <= ?');
+    clauses.push("s.salesDate < date(?, '+1 day')");
     params.push(filters.toDate);
   }
   params.push(filters.topN);
@@ -3800,7 +3843,7 @@ export async function getTopProductsReport({
     totalSales: Number(r.totalSales || 0),
   }));
 
-  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalSales, 0) * 100) / 100;
+  const grandTotalSales = getSqliteUnfilteredGrandTotal(db, filters.fromDate, filters.toDate);
 
   return {
     reportTitle: 'Top Products Report',
@@ -3830,7 +3873,7 @@ export async function getTopSalesReport({
     params.push(filters.fromDate);
   }
   if (filters.toDate) {
-    clauses.push('s.salesDate <= ?');
+    clauses.push("s.salesDate < date(?, '+1 day')");
     params.push(filters.toDate);
   }
   params.push(filters.topN);
@@ -3861,7 +3904,7 @@ export async function getTopSalesReport({
     totalAmount: Number(r.totalAmount || 0),
   }));
 
-  const grandTotalSales = Math.round(items.reduce((acc, r) => acc + r.totalAmount, 0) * 100) / 100;
+  const grandTotalSales = getSqliteUnfilteredGrandTotal(db, filters.fromDate, filters.toDate);
 
   return {
     reportTitle: 'Top Sales Report',

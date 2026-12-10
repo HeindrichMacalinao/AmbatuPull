@@ -44,7 +44,8 @@ test('BI Reports Part 2: RBAC (401/403), date/topN validation (400), and mathema
   dbPool.getPool = () => ({
     query: async (sql) => {
       if (sql.includes('FROM user_permission')) return { rows: [] };
-      if (sql.includes('GROUP BY c.custNo')) {
+      if (sql.includes('AS grandTotalSales')) return { rows: [{ grandTotalSales: 1000 }] };
+      if (sql.includes('GROUP BY COALESCE(s.custNo')) {
         return {
           rows: [
             { custNo: 'C001', custName: 'Acme', transactionCount: 2, totalSales: 750.5 },
