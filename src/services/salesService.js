@@ -884,6 +884,113 @@ async function recordPayment({ data = {}, requester } = {}) {
   };
 }
 
+/**
+ * GET /api/sales/:transNo/balance (§2.2, §4.2, S4-DEV-06)
+ */
+async function getTransactionBalance({ transNo, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesAccess(pool, requester);
+
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const saleRes = await pool.query('SELECT transNo, salesDate, status FROM SALES WHERE transNo = $1', [
+    trimmedTrans,
+  ]);
+  if (saleRes.rows.length === 0) {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  if (requester.role === 'User' && saleRes.rows[0].status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const salesDate = saleRes.rows[0].salesDate ?? saleRes.rows[0].salesdate;
+  const { totalAmount, totalPaid, remainingBalance } = await getSaleBalanceSummary(
+    pool,
+    trimmedTrans,
+    salesDate
+  );
+
+  return {
+    transNo: trimmedTrans,
+    salesDate,
+    totalAmount,
+    paidAmount: totalPaid,
+    balance: remainingBalance,
+  };
+}
+
+/**
+ * GET /api/customers/:custNo/balance (§2.2, §4.2, S4-DEV-06)
+ */
+async function getCustomerBalance({ custNo, requester } = {}) {
+  const pool = dbPool.getPool();
+  await assertSalesAccess(pool, requester);
+
+  const trimmedCust = typeof custNo === 'string' ? custNo.trim() : '';
+  if (!trimmedCust) {
+    const err = new Error('Customer number is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const custRes = await pool.query('SELECT custNo, custName, status FROM CUSTOMER WHERE custNo = $1', [
+    trimmedCust,
+  ]);
+  if (custRes.rows.length === 0) {
+    const err = new Error('Customer not found');
+    err.status = 404;
+    throw err;
+  }
+
+  if (requester.role === 'User' && custRes.rows[0].status === 'Inactive') {
+    const err = new Error('Customer not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const totalRes = await pool.query(
+    `SELECT ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+       SELECT ph.unitPrice FROM PRICEHIST ph
+       WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+       ORDER BY ph.effDate DESC LIMIT 1
+     ), 0)), 0), 2) AS totalAmount
+     FROM SALES s
+     JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+     WHERE s.custNo = $1 AND s.status = 'Active' AND sd.status = 'Active'`,
+    [trimmedCust]
+  );
+
+  const paidRes = await pool.query(
+    `SELECT ROUND(COALESCE(SUM(p.amount), 0), 2) AS paidAmount
+     FROM PAYMENT p
+     JOIN SALES s ON s.transNo = p.transNo
+     WHERE s.custNo = $1 AND s.status = 'Active' AND p.status = 'Active'`,
+    [trimmedCust]
+  );
+
+  const totalAmount = Number(totalRes.rows[0]?.totalAmount ?? totalRes.rows[0]?.totalamount ?? 0);
+  const paidAmount = Number(paidRes.rows[0]?.paidAmount ?? paidRes.rows[0]?.paidamount ?? 0);
+  const balance = Math.round((totalAmount - paidAmount) * 100) / 100;
+
+  return {
+    custNo: trimmedCust,
+    custName: custRes.rows[0].custName ?? custRes.rows[0].custname ?? null,
+    totalAmount,
+    paidAmount,
+    balance,
+  };
+}
+
 module.exports = {
   assertSalesAccess,
   assertSalesRight,
@@ -898,4 +1005,6 @@ module.exports = {
   softDeleteSaleDetail,
   listSalePayments,
   recordPayment,
+  getTransactionBalance,
+  getCustomerBalance,
 };

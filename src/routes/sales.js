@@ -11,6 +11,7 @@ const {
   updateSaleDetail,
   deleteSaleDetail,
   getSalePayments,
+  getTransactionBalance,
 } = require('../controllers/salesController');
 const { authenticate, requireRight } = require('../middleware/authMiddleware');
 
@@ -31,5 +32,8 @@ router.delete('/:transNo/details/:prodCode', requireRight('saledetail.delete'), 
 
 // Sale Payments History API (S4-DEV-03)
 router.get('/:transNo/payments', getSalePayments);
+
+// Transaction Balance API (S4-DEV-06)
+router.get('/:transNo/balance', getTransactionBalance);
 
 module.exports = router;

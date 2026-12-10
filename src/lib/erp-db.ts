@@ -3915,3 +3915,97 @@ export async function getTopSalesReport({
     grandTotalSales,
   };
 }
+
+export async function getTransactionBalance(transNo: string, role = 'Admin') {
+  const db = getSqliteDb();
+  const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+  if (!trimmedTrans) {
+    const err = new Error('Transaction number is required');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const saleRow = db.prepare('SELECT transNo, salesDate, status FROM SALES WHERE transNo = ?').get(trimmedTrans) as any;
+  if (!saleRow) {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (role === 'User' && saleRow.status === 'Inactive') {
+    const err = new Error('Sale transaction not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const { totalAmount, totalPaid, remainingBalance } = getSqliteSaleBalance(
+    db,
+    trimmedTrans,
+    saleRow.salesDate
+  );
+
+  return {
+    transNo: trimmedTrans,
+    salesDate: saleRow.salesDate,
+    totalAmount,
+    paidAmount: totalPaid,
+    balance: remainingBalance,
+  };
+}
+
+export async function getCustomerBalance(custNo: string, role = 'Admin') {
+  const db = getSqliteDb();
+  const trimmedCust = typeof custNo === 'string' ? custNo.trim() : '';
+  if (!trimmedCust) {
+    const err = new Error('Customer number is required');
+    (err as any).status = 400;
+    throw err;
+  }
+
+  const custRow = db.prepare('SELECT custNo, custName, status FROM CUSTOMER WHERE custNo = ?').get(trimmedCust) as any;
+  if (!custRow) {
+    const err = new Error('Customer not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  if (role === 'User' && custRow.status === 'Inactive') {
+    const err = new Error('Customer not found');
+    (err as any).status = 404;
+    throw err;
+  }
+
+  const totalRow = db
+    .prepare(
+      `SELECT ROUND(COALESCE(SUM(sd.quantity * COALESCE((
+         SELECT ph.unitPrice FROM PRICEHIST ph
+         WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= s.salesDate
+         ORDER BY ph.effDate DESC LIMIT 1
+       ), 0)), 0), 2) AS totalAmount
+       FROM SALES s
+       JOIN SALESDETAIL sd ON sd.transNo = s.transNo
+       WHERE s.custNo = ? AND s.status = 'Active' AND sd.status = 'Active'`
+    )
+    .get(trimmedCust) as any;
+
+  const paidRow = db
+    .prepare(
+      `SELECT ROUND(COALESCE(SUM(p.amount), 0), 2) AS paidAmount
+       FROM PAYMENT p
+       JOIN SALES s ON s.transNo = p.transNo
+       WHERE s.custNo = ? AND s.status = 'Active' AND p.status = 'Active'`
+    )
+    .get(trimmedCust) as any;
+
+  const totalAmount = Number(totalRow?.totalAmount || 0);
+  const paidAmount = Number(paidRow?.paidAmount || 0);
+  const balance = Math.round((totalAmount - paidAmount) * 100) / 100;
+
+  return {
+    custNo: trimmedCust,
+    custName: custRow.custName ?? null,
+    totalAmount,
+    paidAmount,
+    balance,
+  };
+}
