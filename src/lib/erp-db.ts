@@ -3697,13 +3697,65 @@ export async function getAllEmployeesReport() {
 }
 
 export async function getEmployeeJobHistoryReport(empNo: string) {
-  const db = getSqliteDb();
   const trimmedNo = typeof empNo === 'string' ? empNo.trim() : '';
   if (!trimmedNo) {
     const err = new Error('Employee number is required');
     (err as any).status = 400;
     throw err;
   }
+
+  if (isSupabaseConfigured()) {
+    const supabase = getAdminClient();
+    const { data: emp, error: empErr } = await supabase
+      .from('employee')
+      .select('empNo, lastName, firstName, hireDate, sepDate, status')
+      .eq('empNo', trimmedNo)
+      .maybeSingle();
+    if (empErr) throw new Error(empErr.message);
+    if (!emp) {
+      const err = new Error('Employee not found');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    const [{ data: jhRows, error: jhErr }, { data: jobs, error: jobErr }, { data: depts, error: deptErr }] =
+      await Promise.all([
+        supabase
+          .from('jobhistory')
+          .select('effDate, jobCode, deptCode, salary, status')
+          .eq('empNo', trimmedNo)
+          .eq('status', 'Active')
+          .order('effDate', { ascending: false }),
+        supabase.from('job').select('jobCode, jobDesc'),
+        supabase.from('department').select('deptCode, deptName'),
+      ]);
+    if (jhErr) throw new Error(jhErr.message);
+    if (jobErr) throw new Error(jobErr.message);
+    if (deptErr) throw new Error(deptErr.message);
+
+    const jobMap = new Map<string, string>((jobs || []).map((j: any) => [j.jobCode, j.jobDesc]));
+    const deptMap = new Map<string, string>((depts || []).map((d: any) => [d.deptCode, d.deptName]));
+
+    const history = (jhRows || []).map((r: any) => ({
+      effDate: r.effDate,
+      jobCode: r.jobCode,
+      jobDesc: jobMap.get(r.jobCode) ?? null,
+      deptCode: r.deptCode ?? null,
+      deptName: r.deptCode ? deptMap.get(r.deptCode) ?? null : null,
+      salary: r.salary !== null && r.salary !== undefined ? Number(r.salary) : null,
+      status: r.status,
+    }));
+
+    return {
+      reportTitle: 'Employee Job History Report',
+      generatedAt: new Date().toISOString(),
+      employee: emp,
+      rows: history,
+      total: history.length,
+    };
+  }
+
+  const db = getSqliteDb();
   const emp = db
     .prepare('SELECT empNo, lastName, firstName, hireDate, sepDate, status FROM EMPLOYEE WHERE empNo = ?')
     .get(trimmedNo) as any;
@@ -3834,6 +3886,72 @@ function getSqliteUnfilteredGrandTotal(db: any, fromDate: string | null, toDate:
   return Number(row?.grandTotalSales || 0);
 }
 
+async function getSupabaseSalesAnalyticsData(filters: { fromDate: string | null; toDate: string | null }) {
+  const supabase = getAdminClient();
+  let salesQuery = supabase
+    .from('sales')
+    .select('transNo, salesDate, custNo')
+    .eq('status', 'Active');
+  if (filters.fromDate) salesQuery = salesQuery.gte('salesDate', filters.fromDate);
+  if (filters.toDate) salesQuery = salesQuery.lte('salesDate', filters.toDate);
+
+  const [{ data: salesRows, error: salesErr }, { data: detailRows, error: detErr }, { data: priceRows, error: priceErr }] =
+    await Promise.all([
+      salesQuery,
+      supabase.from('salesdetail').select('transNo, prodCode, quantity').eq('status', 'Active'),
+      supabase.from('pricehist').select('prodCode, unitPrice, effDate').eq('status', 'Active').order('effDate', { ascending: false }),
+    ]);
+  if (salesErr) throw new Error(salesErr.message);
+  if (detErr) throw new Error(detErr.message);
+  if (priceErr) throw new Error(priceErr.message);
+
+  const pricesByProd = new Map<string, Array<{ effDate: string; unitPrice: number }>>();
+  for (const p of priceRows || []) {
+    const list = pricesByProd.get(p.prodCode) || [];
+    list.push({ effDate: String(p.effDate), unitPrice: Number(p.unitPrice || 0) });
+    pricesByProd.set(p.prodCode, list);
+  }
+
+  const getUnitPriceAsOf = (prodCode: string, salesDate: string): number => {
+    const list = pricesByProd.get(prodCode);
+    if (!list) return 0;
+    for (const p of list) {
+      if (p.effDate <= salesDate) return p.unitPrice;
+    }
+    return 0;
+  };
+
+  const salesMap = new Map<string, { transNo: string; salesDate: string; custNo: string | null }>();
+  for (const s of salesRows || []) {
+    salesMap.set(s.transNo, { transNo: s.transNo, salesDate: String(s.salesDate), custNo: s.custNo ?? null });
+  }
+
+  let grandTotalSales = 0;
+  const enrichedLines: Array<{ transNo: string; salesDate: string; custNo: string | null; prodCode: string; quantity: number; lineTotal: number }> = [];
+  for (const d of detailRows || []) {
+    const sale = salesMap.get(d.transNo);
+    if (!sale) continue;
+    const qty = Number(d.quantity || 0);
+    const lineTotal = qty * getUnitPriceAsOf(d.prodCode, sale.salesDate);
+    grandTotalSales += lineTotal;
+    enrichedLines.push({
+      transNo: d.transNo,
+      salesDate: sale.salesDate,
+      custNo: sale.custNo,
+      prodCode: d.prodCode,
+      quantity: qty,
+      lineTotal,
+    });
+  }
+
+  return {
+    supabase,
+    salesRows: salesRows || [],
+    enrichedLines,
+    grandTotalSales: Math.round(grandTotalSales * 100) / 100,
+  };
+}
+
 export async function getTopCustomersReport({
   fromDate,
   toDate,
@@ -3843,8 +3961,44 @@ export async function getTopCustomersReport({
   toDate?: string;
   topN?: string | number;
 } = {}) {
-  const db = getSqliteDb();
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
+  if (isSupabaseConfigured()) {
+    const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
+    const { data: customers, error: custErr } = await supabase.from('customer').select('custNo, custName');
+    if (custErr) throw new Error(custErr.message);
+    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custNo, c.custName]));
+
+    const agg = new Map<string, { custNo: string; custName: string; txSet: Set<string>; totalSales: number }>();
+    for (const line of enrichedLines) {
+      const custNo = line.custNo ?? 'Unassigned';
+      const custName = line.custNo ? custMap.get(line.custNo) ?? 'Unassigned' : 'Unassigned';
+      const entry = agg.get(custNo) || { custNo, custName, txSet: new Set<string>(), totalSales: 0 };
+      entry.txSet.add(line.transNo);
+      entry.totalSales += line.lineTotal;
+      agg.set(custNo, entry);
+    }
+
+    const items = Array.from(agg.values())
+      .map((e) => ({
+        custNo: e.custNo,
+        custName: e.custName,
+        transactionCount: e.txSet.size,
+        totalSales: Math.round(e.totalSales * 100) / 100,
+      }))
+      .sort((a, b) => b.totalSales - a.totalSales || a.custNo.localeCompare(b.custNo))
+      .slice(0, filters.topN);
+
+    return {
+      reportTitle: 'Top Customers Report',
+      generatedAt: new Date().toISOString(),
+      filters,
+      rows: items,
+      total: items.length,
+      grandTotalSales,
+    };
+  }
+
+  const db = getSqliteDb();
   const clauses = ["s.status = 'Active'", "sd.status = 'Active'"];
   const params: any[] = [];
   if (filters.fromDate) {
@@ -3905,8 +4059,52 @@ export async function getTopProductsReport({
   toDate?: string;
   topN?: string | number;
 } = {}) {
-  const db = getSqliteDb();
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
+  if (isSupabaseConfigured()) {
+    const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
+    const { data: products, error: prodErr } = await supabase.from('product').select('prodCode, description, unit');
+    if (prodErr) throw new Error(prodErr.message);
+    const prodMap = new Map<string, { description: string | null; unit: string | null }>(
+      (products || []).map((p: any) => [p.prodCode, { description: p.description ?? null, unit: p.unit ?? null }])
+    );
+
+    const agg = new Map<string, { prodCode: string; description: string | null; unit: string | null; totalQty: number; totalRevenue: number }>();
+    for (const line of enrichedLines) {
+      const meta = prodMap.get(line.prodCode) || { description: null, unit: null };
+      const entry = agg.get(line.prodCode) || {
+        prodCode: line.prodCode,
+        description: meta.description,
+        unit: meta.unit,
+        totalQty: 0,
+        totalRevenue: 0,
+      };
+      entry.totalQty += line.quantity;
+      entry.totalRevenue += line.lineTotal;
+      agg.set(line.prodCode, entry);
+    }
+
+    const items = Array.from(agg.values())
+      .map((e) => ({
+        prodCode: e.prodCode,
+        description: e.description,
+        unit: e.unit,
+        totalQuantity: e.totalQty,
+        totalRevenue: Math.round(e.totalRevenue * 100) / 100,
+      }))
+      .sort((a, b) => b.totalRevenue - a.totalRevenue || a.prodCode.localeCompare(b.prodCode))
+      .slice(0, filters.topN);
+
+    return {
+      reportTitle: 'Top Products Report',
+      generatedAt: new Date().toISOString(),
+      filters,
+      rows: items,
+      total: items.length,
+      grandTotalSales,
+    };
+  }
+
+  const db = getSqliteDb();
   const clauses = ["s.status = 'Active'", "sd.status = 'Active'"];
   const params: any[] = [];
   if (filters.fromDate) {
@@ -3967,8 +4165,48 @@ export async function getTopSalesReport({
   toDate?: string;
   topN?: string | number;
 } = {}) {
-  const db = getSqliteDb();
   const filters = parseSqliteAnalyticsParams({ fromDate, toDate, topN });
+  if (isSupabaseConfigured()) {
+    const { supabase, enrichedLines, grandTotalSales } = await getSupabaseSalesAnalyticsData(filters);
+    const { data: customers, error: custErr } = await supabase.from('customer').select('custNo, custName');
+    if (custErr) throw new Error(custErr.message);
+    const custMap = new Map<string, string>((customers || []).map((c: any) => [c.custNo, c.custName]));
+
+    const agg = new Map<string, { transNo: string; salesDate: string; custNo: string | null; custName: string | null; totalAmount: number }>();
+    for (const line of enrichedLines) {
+      const entry = agg.get(line.transNo) || {
+        transNo: line.transNo,
+        salesDate: line.salesDate,
+        custNo: line.custNo,
+        custName: line.custNo ? custMap.get(line.custNo) ?? null : null,
+        totalAmount: 0,
+      };
+      entry.totalAmount += line.lineTotal;
+      agg.set(line.transNo, entry);
+    }
+
+    const items = Array.from(agg.values())
+      .map((e) => ({
+        transNo: e.transNo,
+        salesDate: e.salesDate,
+        custNo: e.custNo,
+        custName: e.custName,
+        totalAmount: Math.round(e.totalAmount * 100) / 100,
+      }))
+      .sort((a, b) => b.totalAmount - a.totalAmount || a.transNo.localeCompare(b.transNo))
+      .slice(0, filters.topN);
+
+    return {
+      reportTitle: 'Top Sales Report',
+      generatedAt: new Date().toISOString(),
+      filters,
+      rows: items,
+      total: items.length,
+      grandTotalSales,
+    };
+  }
+
+  const db = getSqliteDb();
   const clauses = ["s.status = 'Active'", "sd.status = 'Active'"];
   const params: any[] = [];
   if (filters.fromDate) {
