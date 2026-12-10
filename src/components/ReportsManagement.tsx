@@ -85,6 +85,7 @@ const COLUMNS: Record<ReportId, ReportColumn[]> = {
     { key: 'lastName', label: 'Last Name' },
     { key: 'firstName', label: 'First Name' },
     { key: 'jobDesc', label: 'Position' },
+    { key: 'deptName', label: 'Department' },
     { key: 'effDate', label: 'Effective Date' },
     { key: 'salary', label: 'Salary' },
     { key: 'historyStatus', label: 'History Status' },
@@ -257,6 +258,14 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
       : '';
   const employeeLabel = (employee: ReportRow) =>
     `${String(employee.lastName || '')}, ${String(employee.firstName || '')} (${String(employee.empNo || '')})`;
+  const activeColumns = activeReport
+    ? COLUMNS[activeReport].filter(
+        (column) =>
+          activeReport !== 'employee_job_history' ||
+          column.key !== 'deptName' ||
+          rows.some((row) => Object.hasOwn(row, 'deptName'))
+      )
+    : [];
 
   return (
     <section className="reports-print-root space-y-5">
@@ -488,8 +497,7 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
                   <table className="w-full min-w-[640px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-700">
-                      {activeReport &&
-                        COLUMNS[activeReport].map((column) => (
+                      {activeColumns.map((column) => (
                           <th
                             key={column.key}
                             scope="col"
@@ -506,8 +514,7 @@ export default function ReportsManagement({ role, user }: ReportsManagementProps
                         key={String(row.transNo || row.custNo || row.prodCode || row.empNo || row.jobCode || row.effDate || index)}
                         className="border-b border-slate-100 dark:border-slate-800"
                       >
-                        {activeReport &&
-                          COLUMNS[activeReport].map((column) => (
+                        {activeColumns.map((column) => (
                             <td key={column.key} className="px-3 py-3 text-slate-700 dark:text-slate-200">
                               {formatCell(column.key, row[column.key])}
                             </td>

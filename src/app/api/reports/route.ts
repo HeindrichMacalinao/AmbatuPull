@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createPool, getPool } from '@/db/pool.js';
 import {
+  getJobHistory,
   getSqliteDb,
   getUserGrantedRights,
   isSupabaseConfigured,
@@ -160,6 +161,16 @@ export async function GET(request: Request) {
       }
 
       const employeeNumber = validateEmployeeNumber(empNo);
+      if (!postgres) {
+        const history = await getJobHistory({
+          empNo: employeeNumber,
+          status: 'all',
+          role: 'Admin',
+        });
+        const rows = [...history.history].sort((a, b) => a.effDate.localeCompare(b.effDate));
+        return NextResponse.json({ rows });
+      }
+
       const rows = await runQuery(report, [employeeNumber], { emp_no: employeeNumber });
       return NextResponse.json({ rows });
     }
