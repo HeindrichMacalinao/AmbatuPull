@@ -167,6 +167,38 @@ async function getCustomerBalance(req, res, next) {
   }
 }
 
+async function deleteSale(req, res, next) {
+  try {
+    const sale = await salesService.softDeleteSale({
+      transNo: req.params.transNo,
+      requester: req.user,
+    });
+    res.status(200).json({
+      message: 'Sale deleted successfully',
+      sale,
+      ...sale,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function restoreSale(req, res, next) {
+  try {
+    const sale = await salesService.restoreSale({
+      transNo: req.params.transNo,
+      requester: req.user,
+    });
+    res.status(200).json({
+      message: 'Sale restored successfully',
+      sale,
+      ...sale,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getSales,
   createSale,
@@ -180,4 +212,6 @@ module.exports = {
   recordPayment,
   getTransactionBalance,
   getCustomerBalance,
+  deleteSale,
+  restoreSale,
 };
