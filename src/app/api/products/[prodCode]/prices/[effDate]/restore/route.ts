@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getSqliteDb } from '@/lib/erp-db';
+import { getSqliteDb, isSupabaseConfigured } from '@/lib/erp-db';
+import { getAdminClient } from '@/lib/supabase/admin';
 
 export async function PUT(
   request: Request,
@@ -15,6 +16,39 @@ export async function PUT(
     }
 
     const { prodCode, effDate } = await params;
+    if (isSupabaseConfigured()) {
+      const stamp = `RESTORED ${request.headers.get('x-user-email') || role || 'system'} ${new Date().toISOString()}`;
+      const { data: price, error } = await getAdminClient()
+        .from('pricehist')
+        .update({ is_deleted: false, stamp })
+        .eq('prodcode', prodCode)
+        .eq('effdate', effDate)
+        .eq('is_deleted', true)
+        .select('prodcode, effdate, unitprice, stamp')
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!price) {
+        const { data: existing, error: lookupError } = await getAdminClient()
+          .from('pricehist')
+          .select('prodcode')
+          .eq('prodcode', prodCode)
+          .eq('effdate', effDate)
+          .maybeSingle();
+        if (lookupError) throw new Error(lookupError.message);
+        if (!existing) return NextResponse.json({ error: 'Price record not found' }, { status: 404 });
+        return NextResponse.json({ error: 'Price record is already active' }, { status: 400 });
+      }
+      return NextResponse.json({
+        message: 'Price record restored successfully',
+        price: {
+          prodCode: price.prodcode,
+          effDate: price.effdate,
+          unitPrice: Number(price.unitprice),
+          status: 'Active',
+          stamp: price.stamp,
+        },
+      });
+    }
     const db = getSqliteDb();
     const existing = db.prepare('SELECT status, unitPrice FROM PRICEHIST WHERE prodCode = ? AND effDate = ?').get(prodCode, effDate) as any;
     if (!existing) {

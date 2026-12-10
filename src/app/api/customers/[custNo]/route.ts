@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { updateCustomer, softDeleteCustomer, getSqliteDb, getUserGrantedRights } from '@/lib/erp-db';
+import { updateCustomer, softDeleteCustomer, getSqliteDb, getUserGrantedRights, isSupabaseConfigured } from '@/lib/erp-db';
+import { getAdminClient } from '@/lib/supabase/admin';
 
 async function assertMutationRight(request: Request, rightCode: 'customer.edit' | 'customer.delete') {
   const role = request.headers.get('x-user-role') || 'User';
@@ -32,6 +33,24 @@ export async function GET(
 ) {
   try {
     const { custNo } = await params;
+    if (isSupabaseConfigured()) {
+      const { data: row, error } = await getAdminClient()
+        .from('customer')
+        .select('custno, custname, address, payterm, is_deleted, stamp')
+        .eq('custno', custNo)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!row) return NextResponse.json({ error: 'Customer not found' }, { status: 404 });
+      const customer = {
+        custNo: row.custno,
+        custName: row.custname,
+        address: row.address,
+        payTerms: row.payterm,
+        status: row.is_deleted ? 'Inactive' : 'Active',
+        stamp: row.stamp,
+      };
+      return NextResponse.json({ customer, ...customer });
+    }
     const db = getSqliteDb();
     const customer = db.prepare('SELECT * FROM CUSTOMER WHERE custNo = ?').get(custNo) as any;
 

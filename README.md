@@ -43,9 +43,10 @@ Hope, Inc. ERP was designed, engineered, and tested by a five-person cross-funct
 ## Technology Stack
 
 - **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS, `lucide-react`
-- **Backend / API:** Next.js TypeScript Route Handlers & Express (`src/server.js`)
+- **Backend / API:** Next.js TypeScript Route Handlers (supported application runtime); `src/server.js` is a legacy Express API using a separate schema
 - **Cloud Database & Auth:** Supabase PostgreSQL, Auth, and Row-Level Security (RLS)
-- **Local Database Tooling:** SQLite (`better-sqlite3`) with a custom Node.js migration runner
+- **Production Database:** Supabase PostgreSQL; production startup rejects SQLite
+- **Local Database Tooling:** SQLite (`better-sqlite3`) for development and test fixtures only
 - **Email / Recovery:** Nodemailer (SMTP) with development fallback link logging
 - **Deployment:** Vercel (`vercel.json`)
 - **Runtime:** Node.js 18+ and Python 3 (for verification & regression suites)
@@ -123,10 +124,15 @@ Key variables:
 - `DATABASE_URL`
 - *(Optional for email password resets)* `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`
 
-> **Note:** Never commit `.env.local` or production credentials. When SMTP is omitted in development, password-reset links are logged safely for local testing.
+`DATABASE_URL` is used by Executive Reports for direct PostgreSQL queries; the
+other application data paths use Supabase's PostgreSQL API. Both must be
+configured for a complete deployment. Never commit `.env.local` or production
+credentials. When SMTP is omitted in development, password-reset links are
+logged locally for testing.
 
 ### 4. Initialize the Local Database
-Run the local SQLite migration runner (no Docker required):
+The local SQLite migration runner is for development and test isolation only.
+It does not provision or update Supabase:
 
 ```bash
 npm run db:setup
@@ -143,7 +149,7 @@ npm run db:reset    # Reset and re-run all migrations
 # Next.js full-stack app (default)
 npm run dev
 
-# Or Express backend server
+# Legacy Express backend (not the supported Supabase application runtime)
 npm run dev:express
 ```
 

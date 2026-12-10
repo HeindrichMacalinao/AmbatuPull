@@ -26,7 +26,7 @@
 │                    Supabase Cloud                      │
 │                                                        │
 │  - PostgreSQL 15 Relational Database                   │
-│  - 10 Foundation Tables (CUSTOMER, PRODUCT, EMP, etc.) │
+│  - Lowercase ERP tables (customer, product, sales, etc.)│
 │  - RBAC & User Management (app_user, role, rights)    │
 │  - 36 Granular Seeded Rights Catalogue                 │
 │  - Row-Level Security (RLS) & Audit Logging            │
@@ -42,23 +42,25 @@
 2. Set your **Project Name** (e.g., `hope-erp-staging`) and generate a secure **Database Password**.
 3. Choose your region (e.g., `Singapore` or closest to your users).
 
-### Step 2: Apply Migrations & Seed Data
-In your Supabase project dashboard, navigate to the **SQL Editor** tab (left sidebar) and run the migration files located in `supabase/migrations/` in order:
-
-1. **`supabase/migrations/20261108_001_core_erp_schema.sql`**
-   - Creates the 10 foundational ERP tables (`CUSTOMER`, `PRODUCT`, `PRICEHIST`, `DEPARTMENT`, `JOB`, `EMPLOYEE`, `JOBHISTORY`, `SALES`, `SALESDETAIL`, `PAYMENT`).
-2. **`supabase/migrations/20261108_002_user_management_rbac.sql`**
-   - Creates `role`, `module`, `rights`, `app_user`, `user_permission`, `audit_log`, and indexes.
-3. **`supabase/migrations/20261108_003_seed_data.sql`**
-   - Seeds the 5 core modules, 36 granular rights, initial Superadmin/Admin/User roles, and demo accounts.
-4. **`supabase/migrations/20261113_004_app_user_created_at.sql`**
-   - Adds `createdAt` column to `app_user` with `NOT NULL DEFAULT CURRENT_TIMESTAMP` and notifies PostgREST to reload schema (`NOTIFY pgrst, 'reload schema';`).
+### Step 2: Verify the Supabase schema
+The application expects the deployed lowercase ERP relations and `is_deleted`
+flags (for example, `customer(custno, custname, is_deleted)` and
+`sales(transno, salesdate, is_deleted)`). The older foundational migration files
+in this repository create quoted-uppercase tables with a different column
+contract. Do not run those legacy migrations against an existing project or
+assume they provision a compatible new project. Apply only migrations that have
+been reviewed against the target project's schema and data.
 
 ### Step 3: Copy API Credentials
 Go to **Project Settings** -> **API** and copy:
 - **Project URL** (`NEXT_PUBLIC_SUPABASE_URL`)
 - **anon / public key** (`NEXT_PUBLIC_SUPABASE_ANON_KEY`)
 - **service_role key** (`SUPABASE_SERVICE_ROLE_KEY`)
+
+From **Project Settings** -> **Database**, copy a direct or session-pooler
+PostgreSQL connection URI into `DATABASE_URL`. Executive Reports uses this
+connection for parameterized PostgreSQL queries; the other application data
+paths use Supabase's PostgreSQL API. Configure both connection methods.
 
 ---
 
@@ -73,9 +75,11 @@ Copy-Item .env.example .env.local
 # Linux / macOS / Bash
 cp .env.example .env.local
 ```
-Fill in your `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
+Fill in the Supabase API keys and `DATABASE_URL` described above. Production
+requires Supabase; SQLite is available only in local development and tests.
 
-*(Note: If Supabase keys are not set yet, the application automatically falls back to an offline demo store with default mock credentials so developers can preview and test immediately).*
+For offline development without Supabase, use the local SQLite fixtures. Do not
+use that mode to validate production data or reports.
 
 ### Step 2: Start Development Server
 ```bash
@@ -157,7 +161,7 @@ Hope, Inc. ERP enforces 6-digit One-Time Password (OTP) verification for both **
 2. **Serverless Ephemerality**: Vercel serverless functions spin up and down across isolated lambda instances. Tokens stored only in local `/tmp/HopeERP.db` were lost between cold starts.
 
 ### The Solution:
-- **Dual-Driver Persistence & Stateless HMAC Signatures**: OTPs and reset tokens are synchronized across Supabase PostgreSQL and validated with cryptographic HMAC tokens (`SESSION_SECRET`), ensuring 100% verification reliability across all Vercel serverless instances.
+- **PostgreSQL Persistence & Stateless HMAC Signatures**: OTP reset-token records are stored in Supabase PostgreSQL and validated with signed HMAC tokens (`SESSION_SECRET`), so they are not dependent on a serverless instance's local filesystem.
 - **Universal Mailer Engine**: Built-in support for **Resend** (recommended for Vercel) and **Nodemailer SMTP** (Gmail, Brevo, SendGrid, Amazon SES, Outlook).
 
 ### How to Configure Email on Vercel (Choose Option A or Option B):

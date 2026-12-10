@@ -27,6 +27,107 @@ export function isSupabaseConfigured(): boolean {
   return true;
 }
 
+function requireSupabaseClient() {
+  if (!isSupabaseConfigured()) {
+    throw Object.assign(new Error('PostgreSQL is not configured. Configure the Supabase URL and service role key.'), {
+      status: 503,
+    });
+  }
+  return getAdminClient();
+}
+
+function mapStatus(isDeleted: unknown): 'Active' | 'Inactive' {
+  return isDeleted === true ? 'Inactive' : 'Active';
+}
+
+function throwSupabaseWriteError(error: { code?: string; message: string }): never {
+  if (error.code === '23505') {
+    throw Object.assign(new Error(error.message), { status: 409 });
+  }
+  if (error.code === '23503' || error.code === '23514') {
+    throw Object.assign(new Error(error.message), { status: 409 });
+  }
+  throw new Error(error.message);
+}
+
+async function setSupabaseDeletedState(
+  table: string,
+  key: Record<string, string>,
+  isDeleted: boolean,
+  actor: string
+) {
+  const supabase = requireSupabaseClient();
+  let update = supabase
+    .from(table)
+    .update({
+      is_deleted: isDeleted,
+      stamp: formatJobStamp(isDeleted ? 'DELETED' : 'RESTORED', actor),
+    })
+    .eq('is_deleted', !isDeleted);
+  for (const [column, value] of Object.entries(key)) update = update.eq(column, value);
+
+  const { data, error } = await update.select('*').maybeSingle();
+  if (error) throwSupabaseWriteError(error);
+  if (data) return data;
+
+  let lookup = supabase.from(table).select('*');
+  for (const [column, value] of Object.entries(key)) lookup = lookup.eq(column, value);
+  const { data: existing, error: lookupError } = await lookup.maybeSingle();
+  if (lookupError) throw new Error(lookupError.message);
+  if (!existing) throw Object.assign(new Error(`${table} record not found`), { status: 404 });
+  throw Object.assign(
+    new Error(`${table} record is already ${isDeleted ? 'inactive' : 'active'}`),
+    { status: 400 }
+  );
+}
+
+async function getSupabasePriceAsOf(supabase: ReturnType<typeof getAdminClient>, prodCode: string, asOfDate: string) {
+  const { data, error } = await supabase
+    .from('pricehist')
+    .select('unitprice')
+    .eq('prodcode', prodCode)
+    .eq('is_deleted', false)
+    .lte('effdate', asOfDate)
+    .order('effdate', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`Price lookup failed: ${error.message}`);
+  return data ? Number(data.unitprice) : null;
+}
+
+async function getSupabaseSaleBalance(
+  supabase: ReturnType<typeof getAdminClient>,
+  transNo: string,
+  salesDate: string
+) {
+  const [
+    { data: details, error: detailError },
+    { data: payments, error: paymentError },
+  ] = await Promise.all([
+    supabase
+      .from('salesdetail')
+      .select('prodcode, quantity')
+      .eq('transno', transNo)
+      .eq('is_deleted', false),
+    supabase.from('PAYMENT').select('amount').eq('transNo', transNo).eq('status', 'Active'),
+  ]);
+  if (detailError) throw new Error(`Sale detail balance query failed: ${detailError.message}`);
+  if (paymentError) throw new Error(`Payment balance query failed: ${paymentError.message}`);
+  let totalAmount = 0;
+  for (const detail of details || []) {
+    const price = await getSupabasePriceAsOf(supabase, detail.prodcode, salesDate);
+    totalAmount += Number(detail.quantity || 0) * (price || 0);
+  }
+  const totalPaid = (payments || []).reduce((sum: number, payment: any) => sum + Number(payment.amount || 0), 0);
+  totalAmount = Math.round(totalAmount * 100) / 100;
+  const roundedPaid = Math.round(totalPaid * 100) / 100;
+  return {
+    totalAmount,
+    totalPaid: roundedPaid,
+    remainingBalance: Math.round((totalAmount - roundedPaid) * 100) / 100,
+  };
+}
+
 // ------------------------------------------------------------------------------
 // 2. Local SQLite Engine Setup (HopeERP.db) + S1-DBA-06 Audit Trigger Registration
 // ------------------------------------------------------------------------------
@@ -45,6 +146,9 @@ function throwSqliteTriggerConflict(error: unknown): never {
 }
 
 export function getSqliteDb(): DatabaseSync {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SQLite is disabled for production; application data must use PostgreSQL.');
+  }
   if (!sqliteDbInstance) {
     const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
     let targetPath = path.resolve(process.cwd(), 'HopeERP.db');
@@ -152,6 +256,13 @@ let isInitialized = false;
 
 export async function ensureDbInitialized(): Promise<void> {
   if (isInitialized) return;
+
+  if (process.env.NODE_ENV === 'production' && !isSupabaseConfigured()) {
+    throw Object.assign(
+      new Error('Production requires Supabase PostgreSQL; SQLite is available only in local development and tests.'),
+      { status: 503 }
+    );
+  }
 
   // When Supabase is configured, schemas and initial seeds are managed through Supabase migrations
   if (isSupabaseConfigured()) {
@@ -287,34 +398,27 @@ export async function getUserByEmail(email: string): Promise<UserRecord | null> 
   await ensureDbInitialized();
   const cleanEmail = String(email).trim().toLowerCase();
 
-  // 1. Try Supabase if configured (Primary)
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      const { data, error } = await supabase
-        .from('app_user')
-        .select('*')
-        .ilike('email', cleanEmail)
-        .maybeSingle();
-
-      if (data && !error) {
-        return {
-          userId: Number(data.userId),
-          firstName: data.firstName,
-          lastName: data.lastName,
-          email: data.email,
-          role: data.role as RoleName,
-          isBlocked: Boolean(data.isBlocked),
-          empNo: data.empNo || undefined,
-          status: data.status,
-          stamp: data.stamp,
-          createdAt: data.createdAt || undefined,
-          passwordHash: data.passwordHash,
-        };
-      }
-    } catch (err) {
-      console.warn('[erp-db] Supabase query notice:', err);
-    }
+    const { data, error } = await requireSupabaseClient()
+      .from('app_user')
+      .select('*')
+      .ilike('email', cleanEmail)
+      .maybeSingle();
+    if (error) throw new Error(`User lookup failed: ${error.message}`);
+    if (!data) return null;
+    return {
+      userId: Number(data.userId),
+      firstName: data.firstName,
+      lastName: data.lastName,
+      email: data.email,
+      role: data.role as RoleName,
+      isBlocked: Boolean(data.isBlocked),
+      empNo: data.empNo || undefined,
+      status: data.status,
+      stamp: data.stamp,
+      createdAt: undefined,
+      passwordHash: data.passwordHash,
+    };
   }
 
   // 2. Query SQLite
@@ -346,29 +450,25 @@ export async function getUserById(userId: number): Promise<AppUser | null> {
   await ensureDbInitialized();
 
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      const { data, error } = await supabase
-        .from('app_user')
-        .select('userId, firstName, lastName, email, role, isBlocked, empNo, status, stamp, createdAt')
-        .eq('userId', userId)
-        .maybeSingle();
-
-      if (data && !error) {
-        return {
-          userId: Number(data.userId),
-          firstName: data.firstName,
-          lastName: data.lastName,
-          email: data.email,
-          role: data.role as RoleName,
-          isBlocked: Boolean(data.isBlocked),
-          empNo: data.empNo || undefined,
-          status: data.status,
-          stamp: data.stamp,
-          createdAt: data.createdAt || undefined,
-        };
-      }
-    } catch {}
+    const { data, error } = await requireSupabaseClient()
+      .from('app_user')
+      .select('userId, firstName, lastName, email, role, isBlocked, empNo, status, stamp')
+      .eq('userId', userId)
+      .maybeSingle();
+    if (error) throw new Error(`User lookup failed: ${error.message}`);
+    if (!data) return null;
+    return {
+      userId: Number(data.userId),
+      firstName: data.firstName,
+      lastName: data.lastName,
+      email: data.email,
+      role: data.role as RoleName,
+      isBlocked: Boolean(data.isBlocked),
+      empNo: data.empNo || undefined,
+      status: data.status,
+      stamp: data.stamp,
+      createdAt: undefined,
+    };
   }
 
   try {
@@ -399,69 +499,37 @@ export async function getUsers(filter?: { search?: string; role?: string }): Pro
   const search = filter?.search?.trim().toLowerCase();
   const role = filter?.role;
 
-  // 1. Try Supabase if configured (Primary)
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      let query = supabase
-        .from('app_user')
-        .select('userId, firstName, lastName, email, role, isBlocked, empNo, status, stamp, createdAt')
-        .neq('status', 'Inactive')
-        .order('userId', { ascending: false });
-
-      if (role && role !== 'all') {
-        query = query.eq('role', role);
-      }
-
-      const queryResult = await query;
-      let rawUsers: any[] | null = queryResult.data;
-      let queryError = queryResult.error;
-
-      // Schema compatibility: If createdAt column doesn't exist in Supabase, retry without createdAt
-      if (queryError && (queryError.code === 'PGRST204' || queryError.message?.includes('createdAt'))) {
-        let fallbackQuery = supabase
-          .from('app_user')
-          .select('userId, firstName, lastName, email, role, isBlocked, empNo, status, stamp')
-          .neq('status', 'Inactive')
-          .order('userId', { ascending: false });
-
-        if (role && role !== 'all') {
-          fallbackQuery = fallbackQuery.eq('role', role);
-        }
-
-        const fallbackRes = await fallbackQuery;
-        rawUsers = fallbackRes.data;
-        queryError = fallbackRes.error;
-      }
-
-      if (queryError) {
-        console.warn('[erp-db] Supabase getUsers query notice:', queryError);
-      } else if (rawUsers) {
-        let list: AppUser[] = rawUsers.map((d: any) => ({
-          userId: Number(d.userId),
-          firstName: d.firstName,
-          lastName: d.lastName,
-          email: d.email,
-          role: d.role as RoleName,
-          isBlocked: Boolean(d.isBlocked),
-          empNo: d.empNo || undefined,
-          status: d.status,
-          stamp: d.stamp,
-          createdAt: d.createdAt || undefined,
-        }));
-        if (search) {
-          list = list.filter(
-            (u) =>
-              u.firstName.toLowerCase().includes(search) ||
-              u.lastName.toLowerCase().includes(search) ||
-              u.email.toLowerCase().includes(search)
-          );
-        }
-        return list;
-      }
-    } catch (err) {
-      console.warn('[erp-db] Supabase getUsers error:', err);
+    const supabase = requireSupabaseClient();
+    let query = supabase
+      .from('app_user')
+      .select('userId, firstName, lastName, email, role, isBlocked, empNo, status, stamp')
+      .neq('status', 'Inactive')
+      .order('userId', { ascending: false });
+    if (role && role !== 'all') query = query.eq('role', role);
+    const { data, error } = await query;
+    if (error) throw new Error(`User list query failed: ${error.message}`);
+    let list: AppUser[] = (data || []).map((row: any) => ({
+      userId: Number(row.userId),
+      firstName: row.firstName,
+      lastName: row.lastName,
+      email: row.email,
+      role: row.role as RoleName,
+      isBlocked: Boolean(row.isBlocked),
+      empNo: row.empNo || undefined,
+      status: row.status,
+      stamp: row.stamp,
+      createdAt: row.createdAt || undefined,
+    }));
+    if (search) {
+      list = list.filter(
+        (user) =>
+          user.firstName.toLowerCase().includes(search) ||
+          user.lastName.toLowerCase().includes(search) ||
+          user.email.toLowerCase().includes(search)
+      );
     }
+    return list;
   }
 
   // 2. Query SQLite
@@ -609,26 +677,6 @@ export async function createUser(payload: {
       createdAt: record.createdAt || createdAt,
     };
 
-    // Mirror to local SQLite if writable, but NEVER fail the operation if SQLite errors
-    try {
-      const db = getSqliteDb();
-      setAuditActor(actor);
-      (db.prepare(`
-        INSERT OR REPLACE INTO app_user (userId, firstName, lastName, email, passwordHash, role, isBlocked, empNo, status, stamp, createdAt)
-        VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'Active', ?, ?)
-      `) as any).run(
-        createdUser.userId,
-        createdUser.firstName,
-        createdUser.lastName,
-        createdUser.email,
-        passwordHash,
-        createdUser.role,
-        empNo || null,
-        createdUser.stamp,
-        createdUser.createdAt
-      );
-    } catch {}
-
     return createdUser;
   }
 
@@ -671,12 +719,13 @@ export async function toggleUserBlock(userId: number, isBlocked: boolean, actor:
   if (isSupabaseConfigured()) {
     const supabase = getAdminClient();
     if (user.role === 'Superadmin' && isBlocked) {
-      const { data } = await supabase
+      const { data, error: countError } = await supabase
         .from('app_user')
         .select('userId')
         .eq('role', 'Superadmin')
         .eq('status', 'Active')
         .eq('isBlocked', false);
+      if (countError) throw new Error(`Superadmin safeguard check failed: ${countError.message}`);
 
       if (!data || data.length <= 1) {
         const err = new Error('Cannot block the last active Superadmin. System governance requires at least one active Superadmin.');
@@ -687,12 +736,6 @@ export async function toggleUserBlock(userId: number, isBlocked: boolean, actor:
 
     const { error } = await supabase.from('app_user').update({ isBlocked }).eq('userId', userId);
     if (error) throw new Error(error.message);
-
-    try {
-      const db = getSqliteDb();
-      setAuditActor(actor);
-      db.prepare('UPDATE app_user SET isBlocked = ? WHERE userId = ?').run(isBlocked ? 1 : 0, userId);
-    } catch {}
 
     const refreshed = await getUserById(userId);
     return refreshed || { ...user, isBlocked };
@@ -732,12 +775,13 @@ export async function updateUserRole(userId: number, newRole: RoleName, actor: s
   if (isSupabaseConfigured()) {
     const supabase = getAdminClient();
     if (user.role === 'Superadmin' && newRole !== 'Superadmin') {
-      const { data } = await supabase
+      const { data, error: countError } = await supabase
         .from('app_user')
         .select('userId')
         .eq('role', 'Superadmin')
         .eq('status', 'Active')
         .eq('isBlocked', false);
+      if (countError) throw new Error(`Superadmin safeguard check failed: ${countError.message}`);
 
       if (!data || data.length <= 1) {
         const err = new Error('Cannot demote the last remaining active Superadmin. System governance requires at least one active Superadmin.');
@@ -748,12 +792,6 @@ export async function updateUserRole(userId: number, newRole: RoleName, actor: s
 
     const { error } = await supabase.from('app_user').update({ role: newRole }).eq('userId', userId);
     if (error) throw new Error(error.message);
-
-    try {
-      const db = getSqliteDb();
-      setAuditActor(actor);
-      db.prepare('UPDATE app_user SET role = ? WHERE userId = ?').run(newRole, userId);
-    } catch {}
 
     const refreshed = await getUserById(userId);
     return refreshed || { ...user, role: newRole };
@@ -794,14 +832,13 @@ export async function getUserGrantedRights(userId: number): Promise<string[]> {
   }
 
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      const { data } = await supabase.from('user_permission').select('rightCode').eq('userId', userId).eq('status', 'Active');
-      if (data && data.length > 0) {
-        return data.map((d: any) => d.rightCode);
-      }
-      return [];
-    } catch {}
+    const { data, error } = await requireSupabaseClient()
+      .from('user_permission')
+      .select('rightCode')
+      .eq('userId', userId)
+      .eq('status', 'Active');
+    if (error) throw new Error(`Permission lookup failed: ${error.message}`);
+    return (data || []).map((row: any) => row.rightCode);
   }
 
   try {
@@ -829,8 +866,9 @@ export async function setUserRights(userId: number, rights: string[], actor: str
 
   // 1. Supabase Mode
   if (isSupabaseConfigured()) {
-    const supabase = getAdminClient();
-    await supabase.from('user_permission').delete().eq('userId', userId);
+    const supabase = requireSupabaseClient();
+    const { error: deleteError } = await supabase.from('user_permission').delete().eq('userId', userId);
+    if (deleteError) throw new Error(`Permission update failed: ${deleteError.message}`);
     if (cleanRights.length > 0) {
       const rows = cleanRights.map((code) => ({
         userId,
@@ -839,21 +877,8 @@ export async function setUserRights(userId: number, rights: string[], actor: str
         stamp: `RIGHTS_UPDATED ${actor}`,
       }));
       const { error } = await supabase.from('user_permission').insert(rows);
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(`Permission update failed: ${error.message}`);
     }
-
-    try {
-      const db = getSqliteDb();
-      setAuditActor(actor);
-      db.prepare('DELETE FROM user_permission WHERE userId = ?').run(userId);
-      const insertStmt = db.prepare(`
-        INSERT INTO user_permission (userId, rightCode, status, stamp)
-        VALUES (?, ?, 'Active', ?)
-      `);
-      for (const code of cleanRights) {
-        insertStmt.run(userId, code, `RIGHTS_UPDATED ${actor}`);
-      }
-    } catch {}
 
     return cleanRights;
   }
@@ -897,32 +922,30 @@ export async function getDashboardMetrics(): Promise<{
   await ensureDbInitialized();
 
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      const [custRes, prodRes, salesRes, payRes, userRes] = await Promise.all([
-        supabase.from('v_active_customer').select('custNo', { count: 'exact', head: true }),
-        supabase.from('v_active_product').select('prodCode', { count: 'exact', head: true }),
-        supabase.from('SALES').select('transNo', { count: 'exact', head: true }).eq('status', 'Active'),
-        supabase.from('PAYMENT').select('amount').eq('status', 'Active'),
-        supabase.from('app_user').select('userId', { count: 'exact', head: true }).eq('status', 'Active'),
-      ]);
-
-      const totalRevenue = payRes.data
-        ? payRes.data.reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0)
-        : 665326.58;
-
-      return {
-        customersCount: custRes.count ?? 82,
-        productsCount: prodRes.count ?? 57,
-        salesCount: salesRes.count ?? 124,
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
-        usersCount: userRes.count ?? 7,
-        supabaseConnected: true,
-        activeProvider: 'Supabase Cloud (PostgreSQL)',
-      };
-    } catch (err) {
-      console.warn('[erp-db] Supabase getDashboardMetrics notice:', err);
+    const supabase = requireSupabaseClient();
+    const [custRes, prodRes, salesRes, payRes, userRes] = await Promise.all([
+      supabase.from('customer').select('custno', { count: 'exact', head: true }).eq('is_deleted', false),
+      supabase.from('product').select('prodcode', { count: 'exact', head: true }).eq('is_deleted', false),
+      supabase.from('sales').select('transno', { count: 'exact', head: true }).eq('is_deleted', false),
+      supabase.from('PAYMENT').select('amount').eq('status', 'Active'),
+      supabase.from('app_user').select('userId', { count: 'exact', head: true }).eq('status', 'Active'),
+    ]);
+    for (const result of [custRes, prodRes, salesRes, payRes, userRes]) {
+      if (result.error) throw new Error(`PostgreSQL dashboard metrics query failed: ${result.error.message}`);
     }
+    const totalRevenue = (payRes.data || []).reduce(
+      (sum: number, payment: any) => sum + Number(payment.amount || 0),
+      0
+    );
+    return {
+      customersCount: custRes.count ?? 0,
+      productsCount: prodRes.count ?? 0,
+      salesCount: salesRes.count ?? 0,
+      totalRevenue: Math.round(totalRevenue * 100) / 100,
+      usersCount: userRes.count ?? 0,
+      supabaseConnected: true,
+      activeProvider: 'Supabase Cloud (PostgreSQL)',
+    };
   }
 
   try {
@@ -935,24 +958,17 @@ export async function getDashboardMetrics(): Promise<{
     const userRow = db.prepare("SELECT COUNT(*) as count FROM app_user WHERE status = 'Active'").get() as any;
 
     return {
-      customersCount: custRow?.count || 82,
-      productsCount: prodRow?.count || 57,
-      salesCount: salesRow?.count || 124,
-      totalRevenue: payRow?.total || 665326.58,
-      usersCount: userRow?.count || 7,
+      customersCount: Number(custRow?.count || 0),
+      productsCount: Number(prodRow?.count || 0),
+      salesCount: Number(salesRow?.count || 0),
+      totalRevenue: Number(payRow?.total || 0),
+      usersCount: Number(userRow?.count || 0),
       supabaseConnected: false,
       activeProvider: 'Hope, Inc. Unified Relational Engine (SQLite)',
     };
-  } catch {
-    return {
-      customersCount: 82,
-      productsCount: 57,
-      salesCount: 124,
-      totalRevenue: 665326.58,
-      usersCount: 7,
-      supabaseConnected: false,
-      activeProvider: 'Hope, Inc. Unified Relational Engine (SQLite Fallback)',
-    };
+  } catch (error) {
+    console.error('[erp-db] SQLite dashboard metrics query failed:', error);
+    throw error;
   }
 }
 
@@ -969,41 +985,30 @@ export async function requestPasswordReset(email: string, customToken?: string):
   const tokenHash = crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
   const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
-  // 1. Persist to Supabase Cloud if configured
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      await supabase
-        .from('password_reset_token')
-        .update({ isUsed: true })
-        .eq('userId', user.userId);
+    const supabase = requireSupabaseClient();
+    const { error: invalidateError } = await supabase
+      .from('password_reset_token')
+      .update({ isUsed: true })
+      .eq('userId', user.userId);
+    if (invalidateError) throw new Error(`Password reset token update failed: ${invalidateError.message}`);
 
-      const { error: insertError } = await supabase.from('password_reset_token').insert({
-        userId: user.userId,
-        tokenHash,
-        expiresAt,
-        isUsed: false,
-      });
-
-      if (insertError) {
-        console.warn('[erp-db] Supabase password reset token insert notice:', insertError);
-      }
-    } catch (err) {
-      console.warn('[erp-db] Supabase password_reset_token sync notice:', err);
-    }
+    const { error: insertError } = await supabase.from('password_reset_token').insert({
+      userId: user.userId,
+      tokenHash,
+      expiresAt,
+      isUsed: false,
+    });
+    if (insertError) throw new Error(`Password reset token creation failed: ${insertError.message}`);
+    return { rawToken, user };
   }
 
-  // 2. Persist to SQLite
-  try {
-    const db = getSqliteDb();
-    db.prepare('UPDATE password_reset_token SET isUsed = 1 WHERE userId = ?').run(user.userId);
-    db.prepare(`
-      INSERT INTO password_reset_token (userId, tokenHash, expiresAt, isUsed)
-      VALUES (?, ?, ?, 0)
-    `).run(user.userId, tokenHash, expiresAt);
-  } catch (sqliteErr: any) {
-    console.warn('[erp-db] SQLite password reset token notice:', sqliteErr);
-  }
+  const db = getSqliteDb();
+  db.prepare('UPDATE password_reset_token SET isUsed = 1 WHERE userId = ?').run(user.userId);
+  db.prepare(`
+    INSERT INTO password_reset_token (userId, tokenHash, expiresAt, isUsed)
+    VALUES (?, ?, ?, 0)
+  `).run(user.userId, tokenHash, expiresAt);
 
   return { rawToken, user };
 }
@@ -1012,100 +1017,56 @@ export async function completePasswordReset(token: string, newPassword: string, 
   await ensureDbInitialized();
   const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
   const nowIso = new Date().toISOString();
-  let matchedUserId: number | null = null;
-  let matchedTokenId: number | null = null;
-
-  // 1. Try finding active token in Supabase Cloud
   if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      const { data, error } = await supabase
-        .from('password_reset_token')
-        .select('*')
-        .eq('tokenHash', tokenHash)
-        .eq('isUsed', false)
-        .gt('expiresAt', nowIso)
-        .order('id', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (data && !error) {
-        matchedUserId = Number(data.userId);
-        matchedTokenId = Number(data.id);
-      }
-    } catch (err) {
-      console.warn('[erp-db] Supabase reset token check notice:', err);
+    const supabase = requireSupabaseClient();
+    const { data, error } = await supabase
+      .from('password_reset_token')
+      .select('id, userId')
+      .eq('tokenHash', tokenHash)
+      .eq('isUsed', false)
+      .gt('expiresAt', nowIso)
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(`Password reset token lookup failed: ${error.message}`);
+    if (!data) {
+      const err = new Error('Invalid, expired, or already used password reset token');
+      (err as any).status = 400;
+      throw err;
     }
+
+    const newHash = await bcrypt.hash(newPassword, 10);
+    const { error: passwordError } = await supabase
+      .from('app_user')
+      .update({ passwordHash: newHash })
+      .eq('userId', data.userId);
+    if (passwordError) throw new Error(`Password update failed: ${passwordError.message}`);
+    const { error: tokenError } = await supabase
+      .from('password_reset_token')
+      .update({ isUsed: true, usedAt: nowIso })
+      .eq('id', data.id)
+      .eq('isUsed', false);
+    if (tokenError) throw new Error(`Password reset token update failed: ${tokenError.message}`);
+    return true;
   }
 
-  // 2. Check SQLite if not matched in Supabase
   const db = getSqliteDb();
-  if (!matchedUserId) {
-    try {
-      const tokenRow = db.prepare(`
-        SELECT * FROM password_reset_token
-        WHERE tokenHash = ? AND isUsed = 0 AND expiresAt > datetime('now')
-        ORDER BY id DESC LIMIT 1
-      `).get(tokenHash) as any;
-
-      if (tokenRow) {
-        matchedUserId = Number(tokenRow.userId);
-        matchedTokenId = Number(tokenRow.id);
-      }
-    } catch {}
-  }
-
-  // If still not found and email is provided, check if user exists
-  if (!matchedUserId && email) {
-    const user = await getUserByEmail(email);
-    if (user) {
-      matchedUserId = user.userId;
-    }
-  }
-
-  if (!matchedUserId) {
+  const tokenRow = db.prepare(`
+    SELECT * FROM password_reset_token
+    WHERE tokenHash = ? AND isUsed = 0 AND expiresAt > datetime('now')
+    ORDER BY id DESC LIMIT 1
+  `).get(tokenHash) as any;
+  if (!tokenRow) {
     const err = new Error('Invalid, expired, or already used password reset token');
     (err as any).status = 400;
     throw err;
   }
-
+  const matchedUserId = Number(tokenRow.userId);
+  const matchedTokenId = Number(tokenRow.id);
   const newHash = await bcrypt.hash(newPassword, 10);
   setAuditActor('self');
-
-  // Update password in SQLite
-  try {
-    db.prepare('UPDATE app_user SET passwordHash = ? WHERE userId = ?').run(newHash, matchedUserId);
-    if (matchedTokenId) {
-      db.prepare("UPDATE password_reset_token SET isUsed = 1, usedAt = datetime('now') WHERE id = ?").run(matchedTokenId);
-    } else {
-      db.prepare("UPDATE password_reset_token SET isUsed = 1, usedAt = datetime('now') WHERE userId = ?").run(matchedUserId);
-    }
-  } catch (err) {
-    console.warn('[erp-db] SQLite password update notice:', err);
-  }
-
-  // Update password in Supabase Cloud
-  if (isSupabaseConfigured()) {
-    try {
-      const supabase = getAdminClient();
-      await supabase.from('app_user').update({ passwordHash: newHash }).eq('userId', matchedUserId);
-      if (matchedTokenId) {
-        await supabase
-          .from('password_reset_token')
-          .update({ isUsed: true, usedAt: nowIso })
-          .eq('id', matchedTokenId);
-      } else {
-        await supabase
-          .from('password_reset_token')
-          .update({ isUsed: true, usedAt: nowIso })
-          .eq('userId', matchedUserId)
-          .eq('isUsed', false);
-      }
-    } catch (err) {
-      console.warn('[erp-db] Supabase password update sync notice:', err);
-    }
-  }
-
+  db.prepare('UPDATE app_user SET passwordHash = ? WHERE userId = ?').run(newHash, matchedUserId);
+  db.prepare("UPDATE password_reset_token SET isUsed = 1, usedAt = datetime('now') WHERE id = ?").run(matchedTokenId);
   return true;
 }
 
@@ -1129,6 +1090,40 @@ export async function getCustomers({
 } = {}): Promise<CustomerRecord[]> {
   // Only recognized administrative roles may request inactive/all rows.
   const isUser = role !== 'Admin' && role !== 'Superadmin';
+  if (isSupabaseConfigured()) {
+  const supabase = requireSupabaseClient();
+  let query = supabase
+    .from('customer')
+    .select('custno, custname, address, payterm, is_deleted, stamp')
+    .order('custno', { ascending: true });
+
+  const normalizedStatus = String(status || '').trim().toLowerCase();
+  if (isUser || !['inactive', 'all'].includes(normalizedStatus)) {
+    query = query.eq('is_deleted', false);
+  } else if (normalizedStatus === 'inactive') {
+    query = query.eq('is_deleted', true);
+  }
+
+  const { data, error } = await query;
+  if (error) throw new Error(`Customer query failed: ${error.message}`);
+  const rows = (data || []).filter((row: any) => {
+    if (!search?.trim()) return true;
+    const term = search.trim().toLowerCase();
+    return [row.custno, row.custname, row.address]
+      .some((value) => String(value || '').toLowerCase().includes(term));
+  });
+
+  return rows.map((row: any) => {
+    const customer = {
+      custNo: row.custno,
+      custName: row.custname,
+      address: row.address,
+      payTerms: row.payterm,
+    };
+    return isUser ? customer : { ...customer, status: mapStatus(row.is_deleted), stamp: row.stamp };
+  });
+
+  }
   const db = getSqliteDb();
 
   const normalizedStatus = String(status || '').trim().toLowerCase();
@@ -1191,24 +1186,37 @@ export interface ProductPriceAsOf {
 export async function getProductPricesAsOf(targetDate: string): Promise<ProductPriceAsOf[]> {
   const { assertTargetDate, listProductPricesAsOfSqlite } = require('../db/productPrices.cjs');
   const asOf = assertTargetDate(targetDate);
-  await ensureDbInitialized();
-
-  if (isSupabaseConfigured()) {
-    const { data, error } = await getAdminClient().rpc('product_prices_as_of', {
-      p_target_date: asOf,
-    });
-    if (error) throw new Error(`Product price lookup failed: ${error.message}`);
-    return (data || []).map((row: any) => ({
-      prodCode: row.prodCode,
-      description: row.description,
-      unit: row.unit ?? null,
-      status: row.status,
-      stamp: row.stamp,
-      currentPrice: row.currentPrice == null ? null : Number(row.currentPrice),
-    }));
+  if (!isSupabaseConfigured()) {
+    return listProductPricesAsOfSqlite(getSqliteDb(), asOf) as ProductPriceAsOf[];
   }
+  const supabase = requireSupabaseClient();
+  const [{ data: products, error: productError }, { data: prices, error: priceError }] =
+    await Promise.all([
+      supabase.from('product').select('prodcode, description, unit, is_deleted, stamp'),
+      supabase
+        .from('pricehist')
+        .select('prodcode, unitprice, effdate')
+        .eq('is_deleted', false)
+        .lte('effdate', asOf)
+        .order('effdate', { ascending: false }),
+    ]);
+  if (productError) throw new Error(`Product price lookup failed: ${productError.message}`);
+  if (priceError) throw new Error(`Product price lookup failed: ${priceError.message}`);
 
-  return listProductPricesAsOfSqlite(getSqliteDb(), asOf) as ProductPriceAsOf[];
+  const pricesByProduct = new Map<string, number>();
+  for (const price of prices || []) {
+    if (!pricesByProduct.has(price.prodcode)) pricesByProduct.set(price.prodcode, Number(price.unitprice));
+  }
+  return (products || [])
+    .filter((product: any) => !product.is_deleted)
+    .map((product: any) => ({
+      prodCode: product.prodcode,
+      description: product.description,
+      unit: product.unit ?? null,
+      status: mapStatus(product.is_deleted),
+      stamp: product.stamp,
+      currentPrice: pricesByProduct.get(product.prodcode) ?? null,
+    }));
 }
 
 export interface ProductRecord {
@@ -1230,6 +1238,52 @@ export async function getProducts({
   role?: string;
 } = {}): Promise<ProductRecord[]> {
   const isUser = role !== 'Admin' && role !== 'Superadmin';
+  if (isSupabaseConfigured()) {
+  const supabase = requireSupabaseClient();
+  let query = supabase
+    .from('product')
+    .select('prodcode, description, unit, is_deleted, stamp')
+    .order('prodcode', { ascending: true });
+  const normalizedStatus = String(status || '').trim().toLowerCase();
+  if (isUser || !['inactive', 'all'].includes(normalizedStatus)) {
+    query = query.eq('is_deleted', false);
+  } else if (normalizedStatus === 'inactive') {
+    query = query.eq('is_deleted', true);
+  }
+  const { data: products, error: productError } = await query;
+  if (productError) throw new Error(`Product query failed: ${productError.message}`);
+  const [{ data: prices, error: priceError }] = await Promise.all([
+    supabase
+      .from('pricehist')
+      .select('prodcode, unitprice, effdate')
+      .eq('is_deleted', false)
+      .lte('effdate', new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10))
+      .order('effdate', { ascending: false }),
+  ]);
+  if (priceError) throw new Error(`Product price query failed: ${priceError.message}`);
+  const priceByProduct = new Map<string, number>();
+  for (const row of prices || []) {
+    if (!priceByProduct.has(row.prodcode)) priceByProduct.set(row.prodcode, Number(row.unitprice));
+  }
+  const rows = (products || []).filter((row: any) => {
+    if (!search?.trim()) return true;
+    const term = search.trim().toLowerCase();
+    return [row.prodcode, row.description]
+      .some((value) => String(value || '').toLowerCase().includes(term));
+  });
+  return rows.map((row: any) => {
+    const base = {
+      prodCode: row.prodcode,
+      description: row.description,
+      unit: row.unit ?? null,
+      currentPrice: priceByProduct.get(row.prodcode) ?? null,
+    };
+    return isUser
+      ? base
+      : { ...base, status: mapStatus(row.is_deleted), stamp: row.stamp };
+  });
+
+  }
   const db = getSqliteDb();
 
   const normalizedStatus = String(status || '').trim().toLowerCase();
@@ -1313,35 +1367,29 @@ export async function createProduct({
   unit: string;
   actor?: string;
 }): Promise<ProductRecord> {
-  const db = getSqliteDb();
-  setAuditActor(actor);
-
-  const existing = db.prepare('SELECT 1 FROM PRODUCT WHERE prodCode = ?').get(prodCode);
-  if (existing) {
-    const err = new Error(`Product with code '${prodCode}' already exists`);
-    (err as any).status = 409;
-    throw err;
+  if (!isSupabaseConfigured()) {
+    const db = getSqliteDb();
+    const existing = db.prepare('SELECT 1 FROM PRODUCT WHERE prodCode = ?').get(prodCode);
+    if (existing) throw Object.assign(new Error(`Product with code '${prodCode}' already exists`), { status: 409 });
+    const stamp = formatJobStamp('CREATED', actor);
+    db.prepare(`INSERT INTO PRODUCT (prodCode, description, unit, status, stamp) VALUES (?, ?, ?, 'Active', ?)`)
+      .run(prodCode, description, unit, stamp);
+    return { prodCode, description, unit, currentPrice: null, status: 'Active', stamp };
   }
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const now = new Date();
-  let hours = now.getHours();
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  const stamp = `CREATED ${actor} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(hours)}:${pad(now.getMinutes())} ${ampm}`;
-
-  db.prepare(`
-    INSERT INTO PRODUCT (prodCode, description, unit, status, stamp)
-    VALUES (?, ?, ?, 'Active', ?)
-  `).run(prodCode, description, unit, stamp);
-
+  const stamp = formatJobStamp('CREATED', actor);
+  const { data, error } = await requireSupabaseClient()
+    .from('product')
+    .insert({ prodcode: prodCode, description, unit, is_deleted: false, stamp })
+    .select('prodcode, description, unit, is_deleted, stamp')
+    .single();
+  if (error) throwSupabaseWriteError(error);
   return {
-    prodCode,
-    description,
-    unit,
+    prodCode: data.prodcode,
+    description: data.description,
+    unit: data.unit,
     currentPrice: null,
-    status: 'Active',
-    stamp,
+    status: mapStatus(data.is_deleted),
+    stamp: data.stamp,
   };
 }
 
@@ -1356,39 +1404,35 @@ export async function updateProduct({
   unit?: string;
   actor?: string;
 }): Promise<ProductRecord> {
-  const db = getSqliteDb();
-  setAuditActor(actor);
-
-  const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
-  if (!existing) {
-    const err = new Error('Product not found');
-    (err as any).status = 404;
-    throw err;
+  if (!isSupabaseConfigured()) {
+    const db = getSqliteDb();
+    const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
+    if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    const newDescription = description !== undefined ? description : existing.description;
+    const newUnit = unit !== undefined ? unit : existing.unit;
+    const stamp = formatJobStamp('EDITED', actor);
+    db.prepare('UPDATE PRODUCT SET description = ?, unit = ?, stamp = ? WHERE prodCode = ?')
+      .run(newDescription, newUnit, stamp, prodCode);
+    return { prodCode, description: newDescription, unit: newUnit, currentPrice: null, status: existing.status, stamp };
   }
-
-  const newDescription = description !== undefined ? description : existing.description;
-  const newUnit = unit !== undefined ? unit : existing.unit;
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const now = new Date();
-  let hours = now.getHours();
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  const stamp = `EDITED ${actor} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(hours)}:${pad(now.getMinutes())} ${ampm}`;
-
-  db.prepare(`
-    UPDATE PRODUCT
-    SET description = ?, unit = ?, stamp = ?
-    WHERE prodCode = ?
-  `).run(newDescription, newUnit, stamp, prodCode);
-
+  const patch: Record<string, unknown> = { stamp: formatJobStamp('EDITED', actor) };
+  if (description !== undefined) patch.description = description;
+  if (unit !== undefined) patch.unit = unit;
+  const { data, error } = await requireSupabaseClient()
+    .from('product')
+    .update(patch)
+    .eq('prodcode', prodCode)
+    .select('prodcode, description, unit, is_deleted, stamp')
+    .maybeSingle();
+  if (error) throwSupabaseWriteError(error);
+  if (!data) throw Object.assign(new Error('Product not found'), { status: 404 });
   return {
-    prodCode,
-    description: newDescription,
-    unit: newUnit,
+    prodCode: data.prodcode,
+    description: data.description,
+    unit: data.unit,
     currentPrice: null,
-    status: existing.status,
-    stamp,
+    status: mapStatus(data.is_deleted),
+    stamp: data.stamp,
   };
 }
 
@@ -1399,29 +1443,42 @@ export async function softDeleteProduct({
   prodCode: string;
   actor?: string;
 }): Promise<ProductRecord> {
-  const db = getSqliteDb();
-  setAuditActor(actor);
-  const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
-  if (!existing) {
-    const err = new Error('Product not found');
-    (err as any).status = 404;
-    throw err;
+  if (!isSupabaseConfigured()) {
+    const db = getSqliteDb();
+    const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
+    if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    if (existing.status === 'Inactive') throw Object.assign(new Error('Product is already inactive / deleted'), { status: 400 });
+    const stamp = formatJobStamp('DELETED', actor);
+    db.prepare("UPDATE PRODUCT SET status = 'Inactive', stamp = ? WHERE prodCode = ?").run(stamp, prodCode);
+    return { ...existing, status: 'Inactive', stamp, currentPrice: null };
   }
-  if (existing.status === 'Inactive') {
-    const err = new Error('Product is already inactive / deleted');
-    (err as any).status = 400;
-    throw err;
+  const stamp = formatJobStamp('DELETED', actor);
+  const { data, error } = await requireSupabaseClient()
+    .from('product')
+    .update({ is_deleted: true, stamp })
+    .eq('prodcode', prodCode)
+    .eq('is_deleted', false)
+    .select('prodcode, description, unit, is_deleted, stamp')
+    .maybeSingle();
+  if (error) throwSupabaseWriteError(error);
+  if (!data) {
+    const { data: existing, error: lookupError } = await requireSupabaseClient()
+      .from('product')
+      .select('prodcode')
+      .eq('prodcode', prodCode)
+      .maybeSingle();
+    if (lookupError) throw new Error(lookupError.message);
+    if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    throw Object.assign(new Error('Product is already inactive / deleted'), { status: 400 });
   }
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const now = new Date();
-  let hours = now.getHours();
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  const stamp = `DELETED ${actor} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(hours)}:${pad(now.getMinutes())} ${ampm}`;
-
-  db.prepare("UPDATE PRODUCT SET status = 'Inactive', stamp = ? WHERE prodCode = ?").run(stamp, prodCode);
-  return { ...existing, status: 'Inactive', stamp, currentPrice: null };
+  return {
+    prodCode: data.prodcode,
+    description: data.description,
+    unit: data.unit,
+    currentPrice: null,
+    status: 'Inactive',
+    stamp: data.stamp,
+  };
 }
 
 export async function restoreProduct({
@@ -1431,29 +1488,42 @@ export async function restoreProduct({
   prodCode: string;
   actor?: string;
 }): Promise<ProductRecord> {
-  const db = getSqliteDb();
-  setAuditActor(actor);
-  const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
-  if (!existing) {
-    const err = new Error('Product not found');
-    (err as any).status = 404;
-    throw err;
+  if (!isSupabaseConfigured()) {
+    const db = getSqliteDb();
+    const existing = db.prepare('SELECT * FROM PRODUCT WHERE prodCode = ?').get(prodCode) as any;
+    if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    if (existing.status === 'Active') throw Object.assign(new Error('Product is already active'), { status: 400 });
+    const stamp = formatJobStamp('RESTORED', actor);
+    db.prepare("UPDATE PRODUCT SET status = 'Active', stamp = ? WHERE prodCode = ?").run(stamp, prodCode);
+    return { ...existing, status: 'Active', stamp, currentPrice: null };
   }
-  if (existing.status === 'Active') {
-    const err = new Error('Product is already active');
-    (err as any).status = 400;
-    throw err;
+  const stamp = formatJobStamp('RESTORED', actor);
+  const { data, error } = await requireSupabaseClient()
+    .from('product')
+    .update({ is_deleted: false, stamp })
+    .eq('prodcode', prodCode)
+    .eq('is_deleted', true)
+    .select('prodcode, description, unit, stamp')
+    .maybeSingle();
+  if (error) throwSupabaseWriteError(error);
+  if (!data) {
+    const { data: existing, error: lookupError } = await requireSupabaseClient()
+      .from('product')
+      .select('prodcode')
+      .eq('prodcode', prodCode)
+      .maybeSingle();
+    if (lookupError) throw new Error(lookupError.message);
+    if (!existing) throw Object.assign(new Error('Product not found'), { status: 404 });
+    throw Object.assign(new Error('Product is already active'), { status: 400 });
   }
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const now = new Date();
-  let hours = now.getHours();
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  const stamp = `RESTORED ${actor} ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(hours)}:${pad(now.getMinutes())} ${ampm}`;
-
-  db.prepare("UPDATE PRODUCT SET status = 'Active', stamp = ? WHERE prodCode = ?").run(stamp, prodCode);
-  return { ...existing, status: 'Active', stamp, currentPrice: null };
+  return {
+    prodCode: data.prodcode,
+    description: data.description,
+    unit: data.unit,
+    currentPrice: null,
+    status: 'Active',
+    stamp: data.stamp,
+  };
 }
 
 export async function createCustomer({
@@ -1469,6 +1539,30 @@ export async function createCustomer({
   payTerms: string;
   actor?: string;
 }): Promise<CustomerRecord> {
+  if (isSupabaseConfigured()) {
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('customer')
+      .insert({
+        custno: custNo,
+        custname: custName,
+        address: address || null,
+        payterm: payTerms,
+        is_deleted: false,
+        stamp,
+      })
+      .select('custno, custname, address, payterm, is_deleted, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return {
+      custNo: data.custno,
+      custName: data.custname,
+      address: data.address,
+      payTerms: data.payterm,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1514,6 +1608,28 @@ export async function updateCustomer({
   payTerms?: string;
   actor?: string;
 }): Promise<CustomerRecord> {
+  if (isSupabaseConfigured()) {
+    const patch: Record<string, unknown> = { stamp: formatJobStamp('EDITED', actor) };
+    if (custName !== undefined) patch.custname = custName;
+    if (address !== undefined) patch.address = address || null;
+    if (payTerms !== undefined) patch.payterm = payTerms;
+    const { data, error } = await requireSupabaseClient()
+      .from('customer')
+      .update(patch)
+      .eq('custno', custNo)
+      .select('custno, custname, address, payterm, is_deleted, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Customer not found'), { status: 404 });
+    return {
+      custNo: data.custno,
+      custName: data.custname,
+      address: data.address,
+      payTerms: data.payterm,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1558,6 +1674,35 @@ export async function softDeleteCustomer({
   custNo: string;
   actor?: string;
 }): Promise<CustomerRecord> {
+  if (isSupabaseConfigured()) {
+    const stamp = formatJobStamp('DELETED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('customer')
+      .update({ is_deleted: true, stamp })
+      .eq('custno', custNo)
+      .eq('is_deleted', false)
+      .select('custno, custname, address, payterm, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) {
+      const { data: existing, error: lookupError } = await requireSupabaseClient()
+        .from('customer')
+        .select('custno')
+        .eq('custno', custNo)
+        .maybeSingle();
+      if (lookupError) throw new Error(lookupError.message);
+      if (!existing) throw Object.assign(new Error('Customer not found'), { status: 404 });
+      throw Object.assign(new Error('Customer is already inactive / deleted'), { status: 400 });
+    }
+    return {
+      custNo: data.custno,
+      custName: data.custname,
+      address: data.address,
+      payTerms: data.payterm,
+      status: 'Inactive',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1608,6 +1753,35 @@ export async function restoreCustomer({
   custNo: string;
   actor?: string;
 }): Promise<CustomerRecord> {
+  if (isSupabaseConfigured()) {
+    const stamp = formatJobStamp('RESTORED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('customer')
+      .update({ is_deleted: false, stamp })
+      .eq('custno', custNo)
+      .eq('is_deleted', true)
+      .select('custno, custname, address, payterm, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) {
+      const { data: existing, error: lookupError } = await requireSupabaseClient()
+        .from('customer')
+        .select('custno')
+        .eq('custno', custNo)
+        .maybeSingle();
+      if (lookupError) throw new Error(lookupError.message);
+      if (!existing) throw Object.assign(new Error('Customer not found'), { status: 404 });
+      throw Object.assign(new Error('Customer is already active'), { status: 400 });
+    }
+    return {
+      custNo: data.custno,
+      custName: data.custname,
+      address: data.address,
+      payTerms: data.payterm,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1674,6 +1848,31 @@ export async function getJobs({
   role?: string;
 } = {}): Promise<JobListResult> {
   const isUser = role !== 'Admin' && role !== 'Superadmin';
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    let query = supabase.from('job').select('jobcode, jobdesc, is_deleted, stamp').order('jobcode');
+    if (isUser || !['inactive', 'all'].includes(normalizedStatus)) query = query.eq('is_deleted', false);
+    else if (normalizedStatus === 'inactive') query = query.eq('is_deleted', true);
+    const { data, error } = await query;
+    if (error) throw new Error(`Job query failed: ${error.message}`);
+    const rows = (data || []).filter((row: any) => {
+      if (!search?.trim()) return true;
+      const term = search.trim().toLowerCase();
+      return [row.jobcode, row.jobdesc].some((value) => String(value || '').toLowerCase().includes(term));
+    });
+    const jobs = rows.map((row: any) => ({
+      jobCode: row.jobcode,
+      jobDesc: row.jobdesc,
+      ...(isUser ? {} : { status: mapStatus(row.is_deleted), stamp: row.stamp }),
+    }));
+    if (isUser) return { jobs, total: jobs.length };
+    const { data: allRows, error: countError } = await supabase.from('job').select('is_deleted');
+    if (countError) throw new Error(`Job counts query failed: ${countError.message}`);
+    const active = (allRows || []).filter((row: any) => !row.is_deleted).length;
+    const inactive = (allRows || []).length - active;
+    return { jobs, total: jobs.length, counts: { active, inactive, all: active + inactive } };
+  }
   const db = getSqliteDb();
 
   const normalizedStatus = String(status || '').trim().toLowerCase();
@@ -1763,6 +1962,18 @@ export async function createJob({
   jobDesc: string;
   actor?: string;
 }): Promise<JobRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedCode = jobCode.trim();
+    const trimmedDesc = jobDesc.trim();
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('job')
+      .insert({ jobcode: trimmedCode, jobdesc: trimmedDesc, is_deleted: false, stamp })
+      .select('jobcode, jobdesc, is_deleted, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return { jobCode: data.jobcode, jobDesc: data.jobdesc, status: mapStatus(data.is_deleted), stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1800,6 +2011,19 @@ export async function updateJob({
   jobDesc: string;
   actor?: string;
 }): Promise<JobRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedCode = jobCode.trim();
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('job')
+      .update({ jobdesc: jobDesc.trim(), stamp })
+      .eq('jobcode', trimmedCode)
+      .select('jobcode, jobdesc, is_deleted, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Job not found'), { status: 404 });
+    return { jobCode: data.jobcode, jobDesc: data.jobdesc, status: mapStatus(data.is_deleted), stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1836,6 +2060,23 @@ export async function softDeleteJob({
   jobCode: string;
   actor?: string;
 }): Promise<JobRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const { data: history, error: historyError } = await supabase
+      .from('jobhistory')
+      .select('empno')
+      .eq('jobcode', jobCode.trim())
+      .eq('is_deleted', false)
+      .limit(1);
+    if (historyError) throw new Error(`Job history lookup failed: ${historyError.message}`);
+    if (history?.length) {
+      throw Object.assign(new Error('Cannot delete job: active job history records reference this job'), {
+        status: 409,
+      });
+    }
+    const data = await setSupabaseDeletedState('job', { jobcode: jobCode.trim() }, true, actor);
+    return { jobCode: data.jobcode, jobDesc: data.jobdesc, status: 'Inactive', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1881,6 +2122,10 @@ export async function restoreJob({
   jobCode: string;
   actor?: string;
 }): Promise<JobRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState('job', { jobcode: jobCode.trim() }, false, actor);
+    return { jobCode: data.jobcode, jobDesc: data.jobdesc, status: 'Active', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -1936,6 +2181,38 @@ export async function getDepartments({
   status?: string;
   role?: string;
 } = {}): Promise<DepartmentListResult> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const isStandardUser = role === 'User';
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    let query = supabase
+      .from('department')
+      .select('deptcode, deptname, is_deleted, stamp')
+      .order('deptcode');
+    if (isStandardUser || !['inactive', 'all'].includes(normalizedStatus)) {
+      query = query.eq('is_deleted', false);
+    } else if (normalizedStatus === 'inactive') {
+      query = query.eq('is_deleted', true);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(`Department query failed: ${error.message}`);
+    const rows = (data || []).filter((row: any) => {
+      if (!search?.trim()) return true;
+      const term = search.trim().toLowerCase();
+      return [row.deptcode, row.deptname].some((value) => String(value || '').toLowerCase().includes(term));
+    });
+    const departments = rows.map((row: any) => ({
+      deptCode: row.deptcode,
+      deptName: row.deptname,
+      ...(isStandardUser ? {} : { status: mapStatus(row.is_deleted), stamp: row.stamp }),
+    }));
+    if (isStandardUser) return { departments, total: departments.length };
+    const { data: allRows, error: countError } = await supabase.from('department').select('is_deleted');
+    if (countError) throw new Error(`Department counts query failed: ${countError.message}`);
+    const active = (allRows || []).filter((row: any) => !row.is_deleted).length;
+    const inactive = (allRows || []).length - active;
+    return { departments, total: departments.length, counts: { active, inactive, all: active + inactive } };
+  }
   const db = getSqliteDb();
   const isStandardUser = role === 'User';
 
@@ -2019,6 +2296,18 @@ export async function createDepartment({
   deptName: string;
   actor?: string;
 }): Promise<DepartmentRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedCode = deptCode.trim();
+    const trimmedName = deptName.trim();
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('department')
+      .insert({ deptcode: trimmedCode, deptname: trimmedName, is_deleted: false, stamp })
+      .select('deptcode, deptname, is_deleted, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return { deptCode: data.deptcode, deptName: data.deptname, status: 'Active', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2056,6 +2345,24 @@ export async function updateDepartment({
   deptName: string;
   actor?: string;
 }): Promise<DepartmentRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedCode = deptCode.trim();
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('department')
+      .update({ deptname: deptName.trim(), stamp })
+      .eq('deptcode', trimmedCode)
+      .select('deptcode, deptname, is_deleted, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Department not found'), { status: 404 });
+    return {
+      deptCode: data.deptcode,
+      deptName: data.deptname,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2092,6 +2399,29 @@ export async function softDeleteDepartment({
   deptCode: string;
   actor?: string;
 }): Promise<DepartmentRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const { data: history, error: historyError } = await supabase
+      .from('jobhistory')
+      .select('empno')
+      .eq('deptcode', deptCode.trim())
+      .eq('is_deleted', false)
+      .limit(1);
+    if (historyError) throw new Error(`Department history lookup failed: ${historyError.message}`);
+    if (history?.length) {
+      throw Object.assign(
+        new Error('Cannot delete department: active job history records reference this department'),
+        { status: 409 }
+      );
+    }
+    const data = await setSupabaseDeletedState(
+      'department',
+      { deptcode: deptCode.trim() },
+      true,
+      actor
+    );
+    return { deptCode: data.deptcode, deptName: data.deptname, status: 'Inactive', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2140,6 +2470,15 @@ export async function restoreDepartment({
   deptCode: string;
   actor?: string;
 }): Promise<DepartmentRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'department',
+      { deptcode: deptCode.trim() },
+      false,
+      actor
+    );
+    return { deptCode: data.deptcode, deptName: data.deptname, status: 'Active', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2203,6 +2542,48 @@ export async function getEmployees({
   status?: string;
   role?: string;
 } = {}): Promise<EmployeeListResult> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const isStandardUser = role === 'User';
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    let query = supabase
+      .from('employee')
+      .select('empno, lastname, firstname, gender, birthdate, hiredate, sepdate, is_deleted, stamp')
+      .order('empno');
+    if (isStandardUser || !['inactive', 'all'].includes(normalizedStatus)) {
+      query = query.eq('is_deleted', false);
+    } else if (normalizedStatus === 'inactive') {
+      query = query.eq('is_deleted', true);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(`Employee query failed: ${error.message}`);
+    const rows = (data || []).filter((row: any) => {
+      if (!search?.trim()) return true;
+      const term = search.trim().toLowerCase();
+      return [row.empno, row.lastname, row.firstname]
+        .some((value) => String(value || '').toLowerCase().includes(term));
+    });
+    const employees = rows.map((row: any) => {
+      const base = {
+        empNo: row.empno,
+        lastName: row.lastname ?? null,
+        firstName: row.firstname ?? null,
+        gender: row.gender ?? null,
+        birthDate: row.birthdate ?? null,
+        hireDate: row.hiredate ?? null,
+        sepDate: row.sepdate ?? null,
+      };
+      return isStandardUser
+        ? base
+        : { ...base, status: mapStatus(row.is_deleted), stamp: row.stamp };
+    });
+    if (isStandardUser) return { employees, total: employees.length };
+    const { data: allRows, error: countError } = await supabase.from('employee').select('is_deleted');
+    if (countError) throw new Error(`Employee counts query failed: ${countError.message}`);
+    const active = (allRows || []).filter((row: any) => !row.is_deleted).length;
+    const inactive = (allRows || []).length - active;
+    return { employees, total: employees.length, counts: { active, inactive, all: active + inactive } };
+  }
   const db = getSqliteDb();
   const isStandardUser = role === 'User';
 
@@ -2304,6 +2685,37 @@ export async function createEmployee({
   sepDate?: string | null;
   actor?: string;
 }): Promise<EmployeeRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedNo = empNo.trim();
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('employee')
+      .insert({
+        empno: trimmedNo,
+        lastname: lastName.trim(),
+        firstname: firstName.trim(),
+        gender: gender.trim().toUpperCase(),
+        birthdate: birthDate.trim(),
+        hiredate: hireDate.trim(),
+        sepdate: sepDate ? sepDate.trim() : null,
+        is_deleted: false,
+        stamp,
+      })
+      .select('empno, lastname, firstname, gender, birthdate, hiredate, sepdate, is_deleted, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return {
+      empNo: data.empno,
+      lastName: data.lastname,
+      firstName: data.firstname,
+      gender: data.gender,
+      birthDate: data.birthdate,
+      hireDate: data.hiredate,
+      sepDate: data.sepdate,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2363,6 +2775,37 @@ export async function updateEmployee({
   sepDate?: string | null;
   actor?: string;
 }): Promise<EmployeeRecord> {
+  if (isSupabaseConfigured()) {
+    const trimmedNo = empNo.trim();
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await requireSupabaseClient()
+      .from('employee')
+      .update({
+        lastname: lastName.trim(),
+        firstname: firstName.trim(),
+        gender: gender.trim().toUpperCase(),
+        birthdate: birthDate.trim(),
+        hiredate: hireDate.trim(),
+        sepdate: sepDate ? sepDate.trim() : null,
+        stamp,
+      })
+      .eq('empno', trimmedNo)
+      .select('empno, lastname, firstname, gender, birthdate, hiredate, sepdate, is_deleted, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Employee not found'), { status: 404 });
+    return {
+      empNo: data.empno,
+      lastName: data.lastname,
+      firstName: data.firstname,
+      gender: data.gender,
+      birthDate: data.birthdate,
+      hireDate: data.hiredate,
+      sepDate: data.sepdate,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2411,6 +2854,25 @@ export async function softDeleteEmployee({
   empNo: string;
   actor?: string;
 }): Promise<EmployeeRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'employee',
+      { empno: empNo.trim() },
+      true,
+      actor
+    );
+    return {
+      empNo: data.empno,
+      lastName: data.lastname ?? null,
+      firstName: data.firstname ?? null,
+      gender: data.gender ?? null,
+      birthDate: data.birthdate ?? null,
+      hireDate: data.hiredate ?? null,
+      sepDate: data.sepdate ?? null,
+      status: 'Inactive',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2459,6 +2921,25 @@ export async function restoreEmployee({
   empNo: string;
   actor?: string;
 }): Promise<EmployeeRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'employee',
+      { empno: empNo.trim() },
+      false,
+      actor
+    );
+    return {
+      empNo: data.empno,
+      lastName: data.lastname ?? null,
+      firstName: data.firstname ?? null,
+      gender: data.gender ?? null,
+      birthDate: data.birthdate ?? null,
+      hireDate: data.hiredate ?? null,
+      sepDate: data.sepdate ?? null,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2527,6 +3008,53 @@ export async function getJobHistory({
   status?: string;
   role?: string;
 }): Promise<JobHistoryListResult> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedNo = empNo.trim();
+    const { data: employee, error: employeeError } = await supabase
+      .from('employee')
+      .select('empno')
+      .eq('empno', trimmedNo)
+      .maybeSingle();
+    if (employeeError) throw new Error(`Employee lookup failed: ${employeeError.message}`);
+    if (!employee) throw Object.assign(new Error('Employee not found'), { status: 404 });
+
+    const [{ data: historyRows, error: historyError }, { data: jobs, error: jobsError }, { data: departments, error: departmentsError }] =
+      await Promise.all([
+        supabase
+          .from('jobhistory')
+          .select('empno, jobcode, effdate, salary, deptcode, is_deleted, stamp')
+          .eq('empno', trimmedNo)
+          .order('effdate', { ascending: false }),
+        supabase.from('job').select('jobcode, jobdesc'),
+        supabase.from('department').select('deptcode, deptname'),
+      ]);
+    if (historyError) throw new Error(`Job history query failed: ${historyError.message}`);
+    if (jobsError) throw new Error(`Job lookup failed: ${jobsError.message}`);
+    if (departmentsError) throw new Error(`Department lookup failed: ${departmentsError.message}`);
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    const filteredHistory = (historyRows || []).filter((row: any) => {
+      if (role === 'User' || !['inactive', 'all'].includes(normalizedStatus)) return !row.is_deleted;
+      if (normalizedStatus === 'inactive') return row.is_deleted;
+      return true;
+    });
+    const jobMap = new Map((jobs || []).map((row: any) => [row.jobcode, row.jobdesc]));
+    const departmentMap = new Map((departments || []).map((row: any) => [row.deptcode, row.deptname]));
+    const history = filteredHistory.map((row: any) => ({
+      empNo: row.empno,
+      jobCode: row.jobcode,
+      jobDesc: jobMap.get(row.jobcode) ?? null,
+      effDate: row.effdate,
+      salary: Number(row.salary),
+      deptCode: row.deptcode ?? null,
+      deptName: row.deptcode ? departmentMap.get(row.deptcode) ?? null : null,
+      ...(role === 'User' ? {} : { status: mapStatus(row.is_deleted), stamp: row.stamp }),
+    }));
+    if (role === 'User') return { history, total: history.length };
+    const active = (historyRows || []).filter((row: any) => !row.is_deleted).length;
+    const inactive = (historyRows || []).length - active;
+    return { history, total: history.length, counts: { active, inactive, all: active + inactive } };
+  }
   const db = getSqliteDb();
   const trimmedNo = empNo.trim();
 
@@ -2610,6 +3138,49 @@ export async function createJobHistory({
   salary: number;
   actor?: string;
 }): Promise<JobHistoryRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedEmp = empNo.trim();
+    const trimmedJob = jobCode.trim();
+    const trimmedDept = deptCode.trim();
+    const trimmedDate = effDate.trim();
+    const [{ data: employee, error: employeeError }, { data: job, error: jobError }, { data: department, error: departmentError }] =
+      await Promise.all([
+        supabase.from('employee').select('empno').eq('empno', trimmedEmp).maybeSingle(),
+        supabase.from('job').select('jobcode, is_deleted').eq('jobcode', trimmedJob).maybeSingle(),
+        supabase.from('department').select('deptcode, is_deleted').eq('deptcode', trimmedDept).maybeSingle(),
+      ]);
+    if (employeeError) throw new Error(employeeError.message);
+    if (jobError) throw new Error(jobError.message);
+    if (departmentError) throw new Error(departmentError.message);
+    if (!employee) throw Object.assign(new Error('Employee not found'), { status: 404 });
+    if (!job || job.is_deleted) throw Object.assign(new Error(`Active job '${trimmedJob}' not found`), { status: 400 });
+    if (!department || department.is_deleted) throw Object.assign(new Error(`Active department '${trimmedDept}' not found`), { status: 400 });
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await supabase
+      .from('jobhistory')
+      .insert({
+        empno: trimmedEmp,
+        jobcode: trimmedJob,
+        deptcode: trimmedDept,
+        effdate: trimmedDate,
+        salary,
+        is_deleted: false,
+        stamp,
+      })
+      .select('empno, jobcode, effdate, salary, deptcode, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return {
+      empNo: data.empno,
+      jobCode: data.jobcode,
+      effDate: data.effdate,
+      salary: Number(data.salary),
+      deptCode: data.deptcode,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2684,6 +3255,56 @@ export async function updateJobHistory({
   salary: number;
   actor?: string;
 }): Promise<JobHistoryRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedEmp = empNo.trim();
+    const trimmedJob = jobCode.trim();
+    const trimmedDate = effDate.trim();
+    const updatedJob = newJobCode.trim();
+    const updatedDate = newEffDate.trim();
+    const trimmedDept = deptCode.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(updatedDate)) {
+      throw Object.assign(new Error('effDate must use YYYY-MM-DD format'), { status: 400 });
+    }
+    const [{ data: existing, error: existingError }, { data: job, error: jobError }, { data: department, error: departmentError }] =
+      await Promise.all([
+        supabase
+          .from('jobhistory')
+          .select('is_deleted')
+          .eq('empno', trimmedEmp)
+          .eq('jobcode', trimmedJob)
+          .eq('effdate', trimmedDate)
+          .maybeSingle(),
+        supabase.from('job').select('is_deleted').eq('jobcode', updatedJob).maybeSingle(),
+        supabase.from('department').select('is_deleted').eq('deptcode', trimmedDept).maybeSingle(),
+      ]);
+    if (existingError) throw new Error(existingError.message);
+    if (jobError) throw new Error(jobError.message);
+    if (departmentError) throw new Error(departmentError.message);
+    if (!existing) throw Object.assign(new Error('Job history record not found'), { status: 404 });
+    if (!job || job.is_deleted) throw Object.assign(new Error(`Active job '${updatedJob}' not found`), { status: 400 });
+    if (!department || department.is_deleted) throw Object.assign(new Error(`Active department '${trimmedDept}' not found`), { status: 400 });
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await supabase
+      .from('jobhistory')
+      .update({ jobcode: updatedJob, effdate: updatedDate, deptcode: trimmedDept, salary, stamp })
+      .eq('empno', trimmedEmp)
+      .eq('jobcode', trimmedJob)
+      .eq('effdate', trimmedDate)
+      .select('empno, jobcode, effdate, salary, deptcode, is_deleted, stamp')
+      .maybeSingle();
+    if (error) throwSupabaseWriteError(error);
+    if (!data) throw Object.assign(new Error('Job history record not found'), { status: 404 });
+    return {
+      empNo: data.empno,
+      jobCode: data.jobcode,
+      effDate: data.effdate,
+      salary: Number(data.salary),
+      deptCode: data.deptcode,
+      status: mapStatus(data.is_deleted),
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2762,6 +3383,23 @@ export async function softDeleteJobHistory({
   effDate: string;
   actor?: string;
 }): Promise<JobHistoryRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'jobhistory',
+      { empno: empNo.trim(), jobcode: jobCode.trim(), effdate: effDate.trim() },
+      true,
+      actor
+    );
+    return {
+      empNo: data.empno,
+      jobCode: data.jobcode,
+      effDate: data.effdate,
+      salary: Number(data.salary),
+      deptCode: data.deptcode ?? null,
+      status: 'Inactive',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2812,6 +3450,23 @@ export async function restoreJobHistory({
   effDate: string;
   actor?: string;
 }): Promise<JobHistoryRecord> {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'jobhistory',
+      { empno: empNo.trim(), jobcode: jobCode.trim(), effdate: effDate.trim() },
+      false,
+      actor
+    );
+    return {
+      empNo: data.empno,
+      jobCode: data.jobcode,
+      effDate: data.effdate,
+      salary: Number(data.salary),
+      deptCode: data.deptcode ?? null,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -2884,6 +3539,88 @@ export async function getSales({
   status?: string;
   role?: string;
 } = {}): Promise<SaleListResult> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const isStandardUser = role === 'User';
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    let salesQuery = supabase
+      .from('sales')
+      .select('transno, salesdate, custno, empno, is_deleted, stamp')
+      .order('transno', { ascending: false });
+    if (isStandardUser || !['inactive', 'all'].includes(normalizedStatus)) {
+      salesQuery = salesQuery.eq('is_deleted', false);
+    } else if (normalizedStatus === 'inactive') {
+      salesQuery = salesQuery.eq('is_deleted', true);
+    }
+    const [
+      { data: salesRows, error: salesError },
+      { data: detailRows, error: detailError },
+      { data: customerRows, error: customerError },
+      { data: employeeRows, error: employeeError },
+      { data: priceRows, error: priceError },
+    ] = await Promise.all([
+      salesQuery,
+      supabase.from('salesdetail').select('transno, prodcode, quantity, is_deleted').eq('is_deleted', false),
+      supabase.from('customer').select('custno, custname'),
+      supabase.from('employee').select('empno, firstname, lastname'),
+      supabase.from('pricehist').select('prodcode, unitprice, effdate').eq('is_deleted', false).order('effdate', { ascending: false }),
+    ]);
+    if (salesError) throw new Error(`Sales query failed: ${salesError.message}`);
+    if (detailError) throw new Error(`Sales detail query failed: ${detailError.message}`);
+    if (customerError) throw new Error(`Customer lookup failed: ${customerError.message}`);
+    if (employeeError) throw new Error(`Employee lookup failed: ${employeeError.message}`);
+    if (priceError) throw new Error(`Price lookup failed: ${priceError.message}`);
+    const customerNames = new Map((customerRows || []).map((row: any) => [row.custno, row.custname]));
+    const employeeNames = new Map((employeeRows || []).map((row: any) => [
+      row.empno,
+      [row.firstname, row.lastname].filter(Boolean).join(' ').trim() || null,
+    ]));
+    const salesByNumber = new Map((salesRows || []).map((row: any) => [row.transno, row]));
+    const pricesByProduct = new Map<string, Array<{ effdate: string; unitprice: number }>>();
+    for (const price of priceRows || []) {
+      const entries = pricesByProduct.get(price.prodcode) || [];
+      entries.push({ effdate: String(price.effdate), unitprice: Number(price.unitprice) });
+      pricesByProduct.set(price.prodcode, entries);
+    }
+    const totals = new Map<string, number>();
+    for (const detail of detailRows || []) {
+      const sale: any = salesByNumber.get(detail.transno);
+      if (!sale) continue;
+      const price = (pricesByProduct.get(detail.prodcode) || [])
+        .find((entry) => entry.effdate <= String(sale.salesdate));
+      totals.set(
+        detail.transno,
+        (totals.get(detail.transno) || 0) + Number(detail.quantity || 0) * (price?.unitprice || 0)
+      );
+    }
+    const sales = (salesRows || []).map((row: any) => {
+      const empName = employeeNames.get(row.empno) ?? null;
+      const totalAmount = row.is_deleted ? 0 : Math.round((totals.get(row.transno) || 0) * 100) / 100;
+      const base = {
+        transNo: row.transno,
+        salesDate: row.salesdate,
+        custNo: row.custno,
+        custName: customerNames.get(row.custno) ?? null,
+        empNo: row.empno,
+        empName,
+        employeeName: empName,
+        total: totalAmount,
+        totalAmount,
+      };
+      return isStandardUser ? base : { ...base, status: mapStatus(row.is_deleted), stamp: row.stamp };
+    }).filter((sale: any) => {
+      if (!search?.trim()) return true;
+      const term = search.trim().toLowerCase();
+      return [sale.transNo, sale.custName, sale.empName]
+        .some((value) => String(value || '').toLowerCase().includes(term));
+    });
+    if (isStandardUser) return { sales, total: sales.length };
+    const { data: allSales, error: countError } = await supabase.from('sales').select('is_deleted');
+    if (countError) throw new Error(`Sales counts query failed: ${countError.message}`);
+    const active = (allSales || []).filter((row: any) => !row.is_deleted).length;
+    const inactive = (allSales || []).length - active;
+    return { sales, total: sales.length, counts: { active, inactive, all: active + inactive } };
+  }
   const db = getSqliteDb();
   const isStandardUser = role === 'User';
 
@@ -2985,6 +3722,67 @@ export async function createSale({
   empNo: string;
   actor?: string;
 }): Promise<SaleRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedCust = custNo.trim();
+    const trimmedEmp = empNo.trim();
+    const trimmedDate = salesDate.trim();
+    const [{ data: customer, error: customerError }, { data: employee, error: employeeError }] =
+      await Promise.all([
+        supabase.from('customer').select('custno, custname, is_deleted').eq('custno', trimmedCust).maybeSingle(),
+        supabase.from('employee').select('empno, is_deleted, sepdate').eq('empno', trimmedEmp).maybeSingle(),
+      ]);
+    if (customerError) throw new Error(customerError.message);
+    if (employeeError) throw new Error(employeeError.message);
+    if (!customer || customer.is_deleted) {
+      throw Object.assign(new Error(`Active customer '${trimmedCust}' not found`), { status: 400 });
+    }
+    if (!employee || employee.is_deleted || employee.sepdate) {
+      throw Object.assign(new Error(`Active employee '${trimmedEmp}' not found`), { status: 400 });
+    }
+    const stamp = formatJobStamp('CREATED', actor);
+    let data: any = null;
+    let insertError: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data: latest, error: latestError } = await supabase
+        .from('sales')
+        .select('transno')
+        .order('transno', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (latestError) throw new Error(latestError.message);
+      let transNo = 'TR000001';
+      const match = latest?.transno ? String(latest.transno).match(/^([A-Za-z-]+?)(\d+)$/) : null;
+      if (match) transNo = `${match[1]}${String(Number(match[2]) + 1).padStart(match[2].length, '0')}`;
+
+      const result = await supabase
+        .from('sales')
+        .insert({
+          transno: transNo,
+          salesdate: trimmedDate,
+          custno: trimmedCust,
+          empno: trimmedEmp,
+          is_deleted: false,
+          stamp,
+        })
+        .select('transno, salesdate, custno, empno, is_deleted, stamp')
+        .single();
+      data = result.data;
+      insertError = result.error;
+      if (!insertError || insertError.code !== '23505') break;
+    }
+    if (insertError) throwSupabaseWriteError(insertError);
+    if (!data) throw new Error('Sale creation returned no record from PostgreSQL.');
+    return {
+      transNo: data.transno,
+      salesDate: data.salesdate,
+      custNo: data.custno,
+      custName: customer.custname,
+      empNo: data.empno,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -3054,6 +3852,63 @@ export async function getSaleDetails({
   status?: string;
   role?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedTrans = transNo.trim();
+    if (!trimmedTrans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('transno, salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale || (role === 'User' && sale.is_deleted)) {
+      throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    }
+    const [{ data: details, error: detailsError }, { data: products, error: productsError }] =
+      await Promise.all([
+        supabase
+          .from('salesdetail')
+          .select('transno, prodcode, quantity, is_deleted, stamp')
+          .eq('transno', trimmedTrans)
+          .order('prodcode'),
+        supabase.from('product').select('prodcode, description'),
+      ]);
+    if (detailsError) throw new Error(detailsError.message);
+    if (productsError) throw new Error(productsError.message);
+    const productNames = new Map((products || []).map((row: any) => [row.prodcode, row.description]));
+    const normalizedStatus = String(status || '').trim().toLowerCase();
+    const rows = (details || []).filter((row: any) => {
+      if (role === 'User' || !['inactive', 'all'].includes(normalizedStatus)) return !row.is_deleted;
+      if (normalizedStatus === 'inactive') return row.is_deleted;
+      return true;
+    });
+    let totalAmount = 0;
+    const result = await Promise.all(rows.map(async (row: any) => {
+      const unitPrice = await getSupabasePriceAsOf(supabase, row.prodcode, String(sale.salesdate));
+      const quantity = Number(row.quantity || 0);
+      const lineTotal = Math.round(quantity * (unitPrice || 0) * 100) / 100;
+      if (!row.is_deleted || role === 'User') totalAmount += lineTotal;
+      const base = {
+        transNo: row.transno,
+        prodCode: row.prodcode,
+        description: productNames.get(row.prodcode) ?? null,
+        quantity,
+        unitPrice: unitPrice || 0,
+        lineTotal,
+      };
+      return role === 'User'
+        ? base
+        : { ...base, status: mapStatus(row.is_deleted), stamp: row.stamp };
+    }));
+    return {
+      transNo: trimmedTrans,
+      salesDate: sale.salesdate,
+      details: result,
+      total: result.length,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+    };
+  }
   const db = getSqliteDb();
   const trimmedTrans = transNo.trim();
   if (!trimmedTrans) {
@@ -3151,6 +4006,64 @@ export async function addSaleDetail({
   quantity: number;
   actor?: string;
 }): Promise<SaleDetailRecord> {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedTrans = transNo.trim();
+    const trimmedProd = prodCode.trim();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    if (sale.is_deleted) throw Object.assign(new Error('Cannot add line items to an inactive sale'), { status: 400 });
+    const { data: product, error: productError } = await supabase
+      .from('product')
+      .select('description, is_deleted')
+      .eq('prodcode', trimmedProd)
+      .maybeSingle();
+    if (productError) throw new Error(productError.message);
+    if (!product || product.is_deleted) {
+      throw Object.assign(new Error(`Active product '${trimmedProd}' not found`), { status: 400 });
+    }
+    const { data: existing, error: duplicateError } = await supabase
+      .from('salesdetail')
+      .select('transno')
+      .eq('transno', trimmedTrans)
+      .eq('prodcode', trimmedProd)
+      .maybeSingle();
+    if (duplicateError) throw new Error(duplicateError.message);
+    if (existing) {
+      throw Object.assign(
+        new Error(`Product '${trimmedProd}' already exists on transaction '${trimmedTrans}'`),
+        { status: 409 }
+      );
+    }
+    const unitPrice = await getSupabasePriceAsOf(supabase, trimmedProd, String(sale.salesdate));
+    if (unitPrice === null) {
+      throw Object.assign(new Error(`No active price found for product '${trimmedProd}' as of ${sale.salesdate}`), {
+        status: 400,
+      });
+    }
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await supabase
+      .from('salesdetail')
+      .insert({ transno: trimmedTrans, prodcode: trimmedProd, quantity, is_deleted: false, stamp })
+      .select('transno, prodcode, quantity, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return {
+      transNo: data.transno,
+      prodCode: data.prodcode,
+      description: product.description,
+      quantity: Number(data.quantity),
+      unitPrice,
+      lineTotal: Math.round(Number(data.quantity) * unitPrice * 100) / 100,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -3228,6 +4141,47 @@ export async function updateSaleDetail({
   quantity: number;
   actor?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const trimmedTrans = transNo.trim();
+    const trimmedProd = prodCode.trim();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    if (sale.is_deleted) throw Object.assign(new Error('Cannot edit line items of an inactive sale'), { status: 400 });
+    const { data: existing, error: existingError } = await supabase
+      .from('salesdetail')
+      .select('is_deleted')
+      .eq('transno', trimmedTrans)
+      .eq('prodcode', trimmedProd)
+      .maybeSingle();
+    if (existingError) throw new Error(existingError.message);
+    if (!existing) throw Object.assign(new Error('Sale line item not found'), { status: 404 });
+    if (existing.is_deleted) throw Object.assign(new Error('Cannot edit an inactive sale line item'), { status: 400 });
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await supabase
+      .from('salesdetail')
+      .update({ quantity, stamp })
+      .eq('transno', trimmedTrans)
+      .eq('prodcode', trimmedProd)
+      .select('transno, prodcode, quantity, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    const unitPrice = (await getSupabasePriceAsOf(supabase, trimmedProd, String(sale.salesdate))) || 0;
+    return {
+      transNo: data.transno,
+      prodCode: data.prodcode,
+      quantity: Number(data.quantity),
+      unitPrice,
+      lineTotal: Math.round(Number(data.quantity) * unitPrice * 100) / 100,
+      status: 'Active',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -3296,6 +4250,20 @@ export async function softDeleteSaleDetail({
   prodCode: string;
   actor?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const data = await setSupabaseDeletedState(
+      'salesdetail',
+      { transno: transNo.trim(), prodcode: prodCode.trim() },
+      true,
+      actor
+    );
+    return {
+      transNo: data.transno,
+      prodCode: data.prodcode,
+      status: 'Inactive',
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -3391,6 +4359,41 @@ export async function getSalePayments({
   status?: string;
   role?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const trimmedTrans = transNo.trim();
+    if (!trimmedTrans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
+    const supabase = requireSupabaseClient();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale || (role === 'User' && sale.is_deleted)) {
+      throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    }
+    let query = supabase
+      .from('PAYMENT')
+      .select('ORNo, payDate, amount, transNo, status, stamp')
+      .eq('transNo', trimmedTrans)
+      .order('payDate', { ascending: false });
+    if (role === 'User') query = query.eq('status', 'Active');
+    else if (String(status || '').toLowerCase() === 'inactive') query = query.eq('status', 'Inactive');
+    else if (String(status || '').toLowerCase() !== 'all') query = query.eq('status', 'Active');
+    const { data, error } = await query;
+    if (error) throw new Error(`Payment query failed: ${error.message}`);
+    const payments = (data || []).map((row: any) => {
+      const base = {
+        ORNo: row.ORNo,
+        payDate: row.payDate,
+        amount: Number(row.amount),
+        transNo: row.transNo,
+      };
+      return role === 'User' ? base : { ...base, status: row.status, stamp: row.stamp };
+    });
+    const balance = await getSupabaseSaleBalance(supabase, trimmedTrans, String(sale.salesdate));
+    return { transNo: trimmedTrans, payments, total: payments.length, ...balance };
+  }
   const db = getSqliteDb();
   const trimmedTrans = transNo.trim();
   if (!trimmedTrans) {
@@ -3460,6 +4463,64 @@ export async function recordPayment({
   amount: number;
   actor?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const trimmedOR = ORNo.trim();
+    const trimmedTrans = transNo.trim();
+    const trimmedDate = payDate.trim();
+    const roundedAmount = Math.round(amount * 100) / 100;
+    if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+      throw Object.assign(new Error('Payment amount must be a positive number (at least 0.01)'), { status: 400 });
+    }
+    const supabase = requireSupabaseClient();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    if (sale.is_deleted) throw Object.assign(new Error('Cannot record payment for an inactive sale'), { status: 400 });
+    const balance = await getSupabaseSaleBalance(supabase, trimmedTrans, String(sale.salesdate));
+    if (Math.round(roundedAmount * 100) > Math.round(balance.remainingBalance * 100)) {
+      throw Object.assign(
+        new Error(`Payment amount (${roundedAmount}) exceeds remaining balance (${balance.remainingBalance})`),
+        { status: 400 }
+      );
+    }
+    const stamp = formatJobStamp('CREATED', actor);
+    const { data, error } = await supabase
+      .from('PAYMENT')
+      .insert({
+        ORNo: trimmedOR,
+        payDate: trimmedDate,
+        amount: roundedAmount,
+        transNo: trimmedTrans,
+        status: 'Active',
+        stamp,
+      })
+      .select('ORNo, payDate, amount, transNo, status, stamp')
+      .single();
+    if (error) {
+      if (error.code === '23505') {
+        throw Object.assign(new Error(`Payment with ORNo '${trimmedOR}' already exists`), { status: 409 });
+      }
+      if (/overpayment|exceed|missing line prices|inactive/i.test(error.message)) {
+        throw Object.assign(new Error(error.message), { status: 400 });
+      }
+      throw new Error(error.message);
+    }
+    return {
+      ORNo: data.ORNo,
+      payDate: data.payDate,
+      amount: Number(data.amount),
+      transNo: data.transNo,
+      status: data.status,
+      stamp: data.stamp,
+      totalAmount: balance.totalAmount,
+      totalPaid: Math.round((balance.totalPaid + roundedAmount) * 100) / 100,
+      remainingBalance: Math.round((balance.remainingBalance - roundedAmount) * 100) / 100,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -4281,6 +5342,28 @@ export async function getTopSalesReport({
 }
 
 export async function getTransactionBalance(transNo: string, role = 'Admin') {
+  if (isSupabaseConfigured()) {
+    const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
+    if (!trimmedTrans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
+    const supabase = requireSupabaseClient();
+    const { data: sale, error } = await supabase
+      .from('sales')
+      .select('transno, salesdate, is_deleted')
+      .eq('transno', trimmedTrans)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!sale || (role === 'User' && sale.is_deleted)) {
+      throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    }
+    const balance = await getSupabaseSaleBalance(supabase, trimmedTrans, String(sale.salesdate));
+    return {
+      transNo: trimmedTrans,
+      salesDate: sale.salesdate,
+      totalAmount: balance.totalAmount,
+      paidAmount: balance.totalPaid,
+      balance: balance.remainingBalance,
+    };
+  }
   const db = getSqliteDb();
   const trimmedTrans = typeof transNo === 'string' ? transNo.trim() : '';
   if (!trimmedTrans) {
@@ -4318,6 +5401,38 @@ export async function getTransactionBalance(transNo: string, role = 'Admin') {
 }
 
 export async function getCustomerBalance(custNo: string, role = 'Admin') {
+  if (isSupabaseConfigured()) {
+    const trimmedCust = typeof custNo === 'string' ? custNo.trim() : '';
+    if (!trimmedCust) throw Object.assign(new Error('Customer number is required'), { status: 400 });
+    const supabase = requireSupabaseClient();
+    const { data: customer, error: customerError } = await supabase
+      .from('customer')
+      .select('custno, custname, is_deleted')
+      .eq('custno', trimmedCust)
+      .maybeSingle();
+    if (customerError) throw new Error(customerError.message);
+    if (!customer || (role === 'User' && customer.is_deleted)) {
+      throw Object.assign(new Error('Customer not found'), { status: 404 });
+    }
+    const { data: sales, error: salesError } = await supabase
+      .from('sales')
+      .select('transno, salesdate')
+      .eq('custno', trimmedCust)
+      .eq('is_deleted', false);
+    if (salesError) throw new Error(salesError.message);
+    const balances = await Promise.all((sales || []).map((sale: any) =>
+      getSupabaseSaleBalance(supabase, sale.transno, String(sale.salesdate))
+    ));
+    const totalAmount = balances.reduce((sum, balance) => sum + balance.totalAmount, 0);
+    const paidAmount = balances.reduce((sum, balance) => sum + balance.totalPaid, 0);
+    return {
+      custNo: trimmedCust,
+      custName: customer.custname,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+      paidAmount: Math.round(paidAmount * 100) / 100,
+      balance: Math.round((totalAmount - paidAmount) * 100) / 100,
+    };
+  }
   const db = getSqliteDb();
   const trimmedCust = typeof custNo === 'string' ? custNo.trim() : '';
   if (!trimmedCust) {
@@ -4381,6 +5496,18 @@ export async function softDeleteSale({
   transNo: string;
   actor?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const trans = typeof transNo === 'string' ? transNo.trim() : '';
+    if (!trans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
+    const data = await setSupabaseDeletedState('sales', { transno: trans }, true, actor);
+    return {
+      transNo: trans,
+      status: 'Inactive',
+      total: 0,
+      totalAmount: 0,
+      stamp: data.stamp,
+    };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -4426,6 +5553,33 @@ export async function restoreSale({
   transNo: string;
   actor?: string;
 }) {
+  if (isSupabaseConfigured()) {
+    const trans = typeof transNo === 'string' ? transNo.trim() : '';
+    if (!trans) throw Object.assign(new Error('Transaction number is required'), { status: 400 });
+    const supabase = requireSupabaseClient();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('custno, empno')
+      .eq('transno', trans)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale) throw Object.assign(new Error('Sale transaction not found'), { status: 404 });
+    const [{ data: customer, error: customerError }, { data: employee, error: employeeError }] =
+      await Promise.all([
+        supabase.from('customer').select('is_deleted').eq('custno', sale.custno).maybeSingle(),
+        supabase.from('employee').select('is_deleted, sepdate').eq('empno', sale.empno).maybeSingle(),
+      ]);
+    if (customerError) throw new Error(customerError.message);
+    if (employeeError) throw new Error(employeeError.message);
+    if (!customer || customer.is_deleted) {
+      throw Object.assign(new Error('Cannot restore sale: referenced customer is inactive or missing'), { status: 409 });
+    }
+    if (!employee || employee.is_deleted || employee.sepdate) {
+      throw Object.assign(new Error('Cannot restore sale: referenced employee is inactive or missing'), { status: 409 });
+    }
+    const data = await setSupabaseDeletedState('sales', { transno: trans }, false, actor);
+    return { transNo: trans, status: 'Active', stamp: data.stamp };
+  }
   const db = getSqliteDb();
   setAuditActor(actor);
 
@@ -4481,7 +5635,6 @@ export async function getAuditLogs({
   page?: number;
   limit?: number;
 } = {}) {
-  const db = getSqliteDb();
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
   const safeLimit = Number.isInteger(limit) && limit > 0 && limit <= 100 ? limit : 25;
   const offset = (safePage - 1) * safeLimit;
@@ -4511,6 +5664,53 @@ export async function getAuditLogs({
     throw err;
   }
 
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    let query = supabase
+      .from('v_audit_log_viewer')
+      .select(
+        'audit_id, created_at, performed_by, module_table, record_pk, raw_action, action_category, old_values, new_values',
+        { count: 'exact' }
+      )
+      .order('created_at', { ascending: false })
+      .order('audit_id', { ascending: false });
+    if (userId?.trim()) query = query.ilike('performed_by', `%${userId.trim()}%`);
+    if (action?.trim()) query = query.eq('action_category', action.trim().toUpperCase());
+    if (tableName?.trim()) query = query.ilike('module_table', tableName.trim());
+    if (start) query = query.gte('created_at', `${start}T00:00:00.000Z`);
+    if (end) {
+      const endExclusive = new Date(Date.parse(`${end}T00:00:00.000Z`) + 86400000).toISOString();
+      query = query.lt('created_at', endExclusive);
+    }
+    if (search?.trim()) {
+      const escaped = search.trim().replace(/[(),\\]/g, '\\$&');
+      query = query.or(
+        `performed_by.ilike.%${escaped}%,module_table.ilike.%${escaped}%,record_pk.ilike.%${escaped}%,raw_action.ilike.%${escaped}%`
+      );
+    }
+    const from = (safePage - 1) * safeLimit;
+    const { data, error, count } = await query.range(from, from + safeLimit - 1);
+    if (error) throw new Error(`Audit log query failed: ${error.message}`);
+    const logs = (data || []).map((row: any) => ({
+      id: row.audit_id,
+      performedBy: row.performed_by,
+      action: row.raw_action,
+      tableName: row.module_table,
+      recordId: row.record_pk,
+      details: { before: row.old_values, after: row.new_values },
+      timestamp: row.created_at,
+    }));
+    const total = Number(count || 0);
+    return {
+      logs,
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+    };
+  }
+
+  const db = getSqliteDb();
   const clauses: string[] = [];
   const params: any[] = [];
 
