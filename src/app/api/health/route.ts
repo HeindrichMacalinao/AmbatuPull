@@ -59,7 +59,7 @@ export async function GET() {
         database: {
           activeEngine: 'Supabase PostgreSQL',
           connected: false,
-          error: message,
+          error: 'PostgreSQL connection failed',
         },
       },
       { status: 503 }
