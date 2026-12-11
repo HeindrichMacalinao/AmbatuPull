@@ -416,6 +416,24 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
     }
   };
 
+  const handleRestoreSale = async (sale: SalesRecord) => {
+    if (role !== "Superadmin") return;
+    try {
+      const response = await fetch(`/api/sales/${encodeURIComponent(sale.transNo)}/restore`, {
+        method: "POST",
+        headers: requestHeaders(role, user),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to restore sale.");
+      }
+      showToast("success", `Sale ${sale.transNo} restored.`);
+      await loadSales();
+    } catch (caught: unknown) {
+      showToast("error", caught instanceof Error ? caught.message : "Failed to restore sale.");
+    }
+  };
+
   const loadLookups = useCallback(async () => {
     setLookupsLoading(true);
     setLookupsError("");
@@ -731,6 +749,16 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               Delete
+                            </button>
+                          )}
+                          {role === "Superadmin" && sale.status === "Inactive" && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRestoreSale(sale)}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/60"
+                              aria-label={`Restore sale ${sale.transNo}`}
+                            >
+                              Restore
                             </button>
                           )}
                         </div>
