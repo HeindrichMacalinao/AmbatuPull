@@ -3,61 +3,196 @@
 @tailwind utilities;
 
 :root {
-  --brand-primary: #1e3a8a;
-  --brand-action: #2563eb;
-  --nav-header: #0f172a;
-  --nav-sidebar: #1e293b;
-  --surface: #ffffff;
-  --surface-subtle: #f8fafc;
-  --surface-hover: #f1f5f9;
+  --brand-primary: #be185d;
+  --brand-action: #db2777;
+  --brand-highlight: #0891b2;
+  --sunset-highlight: #f97316;
+  --nav-header: #17111f;
+  --nav-sidebar: #21192d;
+  --surface: #fffdfd;
+  --surface-subtle: #fff7fb;
+  --surface-hover: #fff0f7;
   --surface-elevated: #ffffff;
-  --canvas: #f8fafc;
-  --text-primary: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
-  --border: #e2e8f0;
-  --border-subtle: #f1f5f9;
-  --border-strong: #cbd5e1;
+  --canvas: #fbf7fb;
+  --text-primary: #211b2a;
+  --text-secondary: #514456;
+  --text-muted: #806f82;
+  --border: #f0dfeb;
+  --border-subtle: #f8eaf3;
+  --border-strong: #d9c2d4;
   --status-active-bg: #ecfdf5;
   --status-active-text: #065f46;
   --status-active-border: #a7f3d0;
   --status-inactive-bg: #fef2f2;
   --status-inactive-text: #991b1b;
   --status-inactive-border: #fecaca;
-  --row-deleted: #f1f5f9;
+  --row-deleted: #f8f2f7;
+  --shadow-color: 47 20 48;
+  --glow-color: 219 39 119;
   color-scheme: light;
 }
 
 .dark {
-  --brand-primary: #3b82f6;
-  --brand-action: #2563eb;
-  --nav-header: #0a0f1d;
-  --nav-sidebar: #0f172a;
-  --surface: #0f172a;
-  --surface-subtle: #131d33;
-  --surface-hover: #1e293b;
-  --surface-elevated: #162032;
-  --canvas: #0a0f1d;
-  --text-primary: #f8fafc;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --border: #1e293b;
-  --border-subtle: #172338;
-  --border-strong: #334155;
+  --brand-primary: #f472b6;
+  --brand-action: #ec4899;
+  --brand-highlight: #22d3ee;
+  --sunset-highlight: #fb923c;
+  --nav-header: #100c18;
+  --nav-sidebar: #171120;
+  --surface: #1c1524;
+  --surface-subtle: #21192b;
+  --surface-hover: #2d2136;
+  --surface-elevated: #241a30;
+  --canvas: #100c18;
+  --text-primary: #fff5fb;
+  --text-secondary: #e5d4e4;
+  --text-muted: #b6a2b9;
+  --border: #3a2a42;
+  --border-subtle: #30233a;
+  --border-strong: #56405c;
   --status-active-bg: rgba(6, 95, 70, 0.2);
   --status-active-text: #34d399;
   --status-active-border: rgba(5, 150, 105, 0.4);
   --status-inactive-bg: rgba(153, 27, 27, 0.2);
   --status-inactive-text: #f87171;
   --status-inactive-border: rgba(220, 38, 38, 0.4);
-  --row-deleted: #141c2e;
+  --row-deleted: #251b2e;
+  --shadow-color: 5 2 12;
+  --glow-color: 236 72 153;
   color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
   background-color: var(--canvas);
+  background-image:
+    radial-gradient(ellipse at 12% 0%, rgb(var(--glow-color) / 0.075), transparent 34rem),
+    radial-gradient(ellipse at 92% 8%, rgb(8 145 178 / 0.06), transparent 30rem);
   color: var(--text-primary);
   font-feature-settings: "rlig" 1, "calt" 1;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+::selection {
+  background: rgb(var(--glow-color) / 0.24);
+  color: var(--text-primary);
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  transition-duration: 160ms;
+}
+
+button:not(:disabled) {
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+select,
+textarea {
+  accent-color: var(--brand-action);
+}
+
+table {
+  border-color: var(--border);
+}
+
+.bg-white {
+  background-color: var(--surface);
+}
+
+.dark .dark\:bg-slate-900 {
+  background-color: var(--surface);
+}
+
+.dark .dark\:bg-slate-800\/50 {
+  background-color: rgb(45 33 54 / 0.72);
+}
+
+.dark .dark\:bg-slate-800\/30 {
+  background-color: rgb(45 33 54 / 0.5);
+}
+
+.dark .dark\:border-slate-800 {
+  border-color: var(--border);
+}
+
+.erp-navbar {
+  background:
+    linear-gradient(105deg, rgb(23 17 31 / 0.98), rgb(30 20 40 / 0.97) 64%, rgb(23 31 43 / 0.98));
+  border-bottom-color: rgb(var(--glow-color) / 0.28);
+  box-shadow: 0 8px 30px rgb(15 8 22 / 0.22), 0 1px 0 rgb(255 255 255 / 0.035);
+  backdrop-filter: blur(18px);
+}
+
+.erp-dashboard {
+  isolation: isolate;
+}
+
+.erp-dashboard > header,
+.erp-dashboard aside,
+.erp-dashboard main > section,
+.erp-dashboard main > div > section {
+  box-shadow: 0 16px 42px rgb(var(--shadow-color) / 0.075);
+}
+
+.erp-dashboard aside {
+  backdrop-filter: blur(12px);
+}
+
+.erp-dashboard [role="tab"][aria-selected="true"],
+.erp-dashboard nav [role="tab"][aria-selected="true"] {
+  box-shadow: 0 8px 22px rgb(var(--glow-color) / 0.2);
+}
+
+.landing-page .landing-hero {
+  position: relative;
+  isolation: isolate;
+}
+
+.landing-page .landing-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: -2rem -1rem;
+  border-radius: 2rem;
+  background:
+    radial-gradient(ellipse at 28% 42%, rgb(var(--glow-color) / 0.16), transparent 48%),
+    radial-gradient(ellipse at 74% 65%, rgb(8 145 178 / 0.12), transparent 46%);
+  content: "";
+  filter: blur(18px);
+}
+
+.login-card {
+  box-shadow: 0 28px 80px rgb(var(--shadow-color) / 0.16), 0 0 0 1px rgb(var(--glow-color) / 0.08);
+}
+
+.login-card > div:first-child {
+  background:
+    radial-gradient(ellipse at 14% 0%, rgb(var(--glow-color) / 0.34), transparent 50%),
+    radial-gradient(ellipse at 92% 100%, rgb(8 145 178 / 0.2), transparent 48%),
+    linear-gradient(135deg, #17111f, #24182d 60%, #17232e);
+  border-color: rgb(255 255 255 / 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Accessible focus ring styling */
