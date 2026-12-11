@@ -3983,6 +3983,117 @@ export async function createSale({
   };
 }
 
+export async function updateSale({
+  transNo,
+  salesDate,
+  custNo,
+  empNo,
+  actor = 'system',
+}: {
+  transNo: string;
+  salesDate: string;
+  custNo: string;
+  empNo: string;
+  actor?: string;
+}): Promise<SaleRecord> {
+  const fail = (message: string, status = 400): never => {
+    throw Object.assign(new Error(message), { status });
+  };
+  // A new sales date reprices every line, so it must not leave lines unpriced or the sale overpaid.
+  const assertTotalCoversPayments = (total: number, paid: number) => {
+    if (Math.round(total * 100) < Math.round(paid * 100)) {
+      fail(`Cannot change sales date: new total (${total}) is below the amount already paid (${paid})`, 409);
+    }
+  };
+
+  if (isSupabaseConfigured()) {
+    const supabase = requireSupabaseClient();
+    const { data: sale, error: saleError } = await supabase
+      .from('sales')
+      .select('salesdate, custno, empno, is_deleted')
+      .eq('transno', transNo)
+      .maybeSingle();
+    if (saleError) throw new Error(saleError.message);
+    if (!sale) return fail('Sale transaction not found', 404);
+    if (sale.is_deleted) fail('Cannot edit an inactive sale');
+
+    if (custNo !== sale.custno) {
+      const { data: customer, error } = await supabase
+        .from('customer').select('is_deleted').eq('custno', custNo).maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!customer || customer.is_deleted) fail(`Active customer '${custNo}' not found`);
+      const { data: payments, error: paymentError } = await supabase
+        .from('payment').select('orno').eq('transno', transNo).eq('is_deleted', false).limit(1);
+      if (paymentError) throw new Error(paymentError.message);
+      if (payments?.length) fail('Cannot change the customer of a sale that has payments', 409);
+    }
+    if (empNo !== sale.empno) {
+      const { data: employee, error } = await supabase
+        .from('employee').select('is_deleted, sepdate').eq('empno', empNo).maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!employee || employee.is_deleted || employee.sepdate) fail(`Active employee '${empNo}' not found`);
+    }
+    if (salesDate !== String(sale.salesdate).slice(0, 10)) {
+      const { data: lines, error } = await supabase
+        .from('salesdetail').select('prodcode').eq('transno', transNo).eq('is_deleted', false);
+      if (error) throw new Error(error.message);
+      for (const line of lines || []) {
+        if ((await getSupabasePriceAsOf(supabase, line.prodcode, salesDate)) === null) {
+          fail(`Product '${line.prodcode}' has no price on or before ${salesDate}`);
+        }
+      }
+      const balance = await getSupabaseSaleBalance(supabase, transNo, salesDate);
+      assertTotalCoversPayments(balance.totalAmount, balance.totalPaid);
+    }
+
+    const stamp = formatJobStamp('EDITED', actor);
+    const { data, error } = await supabase
+      .from('sales')
+      .update({ salesdate: salesDate, custno: custNo, empno: empNo, stamp })
+      .eq('transno', transNo)
+      .select('transno, salesdate, custno, empno, stamp')
+      .single();
+    if (error) throwSupabaseWriteError(error);
+    return { transNo: data.transno, salesDate: data.salesdate, custNo: data.custno, empNo: data.empno, status: 'Active', stamp: data.stamp };
+  }
+
+  const db = getSqliteDb();
+  setAuditActor(actor);
+
+  const sale = db.prepare('SELECT salesDate, custNo, empNo, status FROM SALES WHERE transNo = ?').get(transNo) as any;
+  if (!sale) return fail('Sale transaction not found', 404);
+  if (sale.status !== 'Active') fail('Cannot edit an inactive sale');
+
+  if (custNo !== sale.custNo) {
+    const customer = db.prepare('SELECT status FROM CUSTOMER WHERE custNo = ?').get(custNo) as any;
+    if (customer?.status !== 'Active') fail(`Active customer '${custNo}' not found`);
+    if (db.prepare("SELECT 1 FROM PAYMENT WHERE transNo = ? AND status = 'Active'").get(transNo)) {
+      fail('Cannot change the customer of a sale that has payments', 409);
+    }
+  }
+  if (empNo !== sale.empNo) {
+    const employee = db.prepare('SELECT status FROM EMPLOYEE WHERE empNo = ?').get(empNo) as any;
+    if (employee?.status !== 'Active') fail(`Active employee '${empNo}' not found`);
+  }
+  if (salesDate !== sale.salesDate) {
+    const unpriced = db.prepare(
+      `SELECT sd.prodCode FROM SALESDETAIL sd
+       WHERE sd.transNo = ? AND sd.status = 'Active' AND NOT EXISTS (
+         SELECT 1 FROM PRICEHIST ph
+         WHERE ph.prodCode = sd.prodCode AND ph.status = 'Active' AND ph.effDate <= ?
+       )`
+    ).get(transNo, salesDate) as any;
+    if (unpriced) fail(`Product '${unpriced.prodCode}' has no price on or before ${salesDate}`);
+    const balance = getSqliteSaleBalance(db, transNo, salesDate);
+    assertTotalCoversPayments(balance.totalAmount, balance.totalPaid);
+  }
+
+  const stamp = formatJobStamp('EDITED', actor);
+  db.prepare('UPDATE SALES SET salesDate = ?, custNo = ?, empNo = ?, stamp = ? WHERE transNo = ?')
+    .run(salesDate, custNo, empNo, stamp, transNo);
+  return { transNo, salesDate, custNo, empNo, status: 'Active', stamp };
+}
+
 export interface SaleDetailRecord {
   transNo: string;
   prodCode: string;
