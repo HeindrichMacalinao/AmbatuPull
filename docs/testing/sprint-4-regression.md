@@ -38,5 +38,6 @@ The live-server auth and smoke cases skip when `BASE_URL` is unset; those requir
 ## Results
 
 - `npm run test:regression` — passed locally: 348 tests, 333 passed, 15 skipped (live-server cases), 0 failed.
-- `npm test` — not run locally; Python is unavailable in this Windows environment. CI confirmation pending.
+- `npm test` — passed in GitHub Actions run `48694216987`.
+- Local `npm test` — blocked before tests start because Python is unavailable in this Windows environment.
 - Manual live-system regression — not run; no separate production-like environment was provisioned.
