@@ -84,26 +84,122 @@ $migration$;
 -- This view was introduced in migration 017. Some deployed databases skipped
 -- that migration while the audit endpoint already expects the viewer contract.
 DO $audit_view$
+DECLARE
+    id_column text;
+    timestamp_column text;
+    actor_column text;
+    entity_column text;
+    record_column text;
+    action_column text;
+    details_column text;
+    old_values_column text;
+    new_values_column text;
+    old_values_expression text;
+    new_values_expression text;
+    missing_columns text;
 BEGIN
     IF to_regclass('public.v_audit_log_viewer') IS NULL THEN
         IF to_regclass('public.audit_log') IS NULL THEN
             RAISE EXCEPTION 'Cannot create v_audit_log_viewer: public.audit_log is missing';
         END IF;
-        EXECUTE $view$
+
+        SELECT column_name INTO id_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('id', 'audit_id')
+        ORDER BY CASE column_name WHEN 'id' THEN 1 ELSE 2 END
+        LIMIT 1;
+        SELECT column_name INTO timestamp_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('timestamp', 'action_at', 'created_at')
+        ORDER BY CASE column_name WHEN 'timestamp' THEN 1 WHEN 'action_at' THEN 2 ELSE 3 END
+        LIMIT 1;
+        SELECT column_name INTO actor_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('actor', 'performedBy', 'performed_by', 'action_by')
+        ORDER BY CASE column_name WHEN 'actor' THEN 1 WHEN 'performedBy' THEN 2 WHEN 'performed_by' THEN 3 ELSE 4 END
+        LIMIT 1;
+        SELECT column_name INTO entity_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('entity', 'tableName', 'table_name', 'module_table')
+        ORDER BY CASE column_name WHEN 'entity' THEN 1 WHEN 'tableName' THEN 2 WHEN 'table_name' THEN 3 ELSE 4 END
+        LIMIT 1;
+        SELECT column_name INTO record_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('entityId', 'recordId', 'record_id', 'record_key')
+        ORDER BY CASE column_name WHEN 'entityId' THEN 1 WHEN 'recordId' THEN 2 WHEN 'record_id' THEN 3 ELSE 4 END
+        LIMIT 1;
+        SELECT column_name INTO action_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name = 'action';
+        SELECT column_name INTO details_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name = 'details';
+        SELECT column_name INTO old_values_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('old_values', 'oldValues')
+        ORDER BY CASE column_name WHEN 'old_values' THEN 1 ELSE 2 END
+        LIMIT 1;
+        SELECT column_name INTO new_values_column
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'audit_log'
+          AND column_name IN ('new_values', 'newValues')
+        ORDER BY CASE column_name WHEN 'new_values' THEN 1 ELSE 2 END
+        LIMIT 1;
+
+        SELECT string_agg(required.name, ', ')
+        INTO missing_columns
+        FROM (VALUES
+            ('audit id', id_column),
+            ('timestamp', timestamp_column),
+            ('actor', actor_column),
+            ('entity/table name', entity_column),
+            ('record key', record_column),
+            ('action', action_column)
+        ) AS required(name, value)
+        WHERE required.value IS NULL;
+        IF missing_columns IS NOT NULL THEN
+            RAISE EXCEPTION 'Cannot create v_audit_log_viewer: public.audit_log is missing a recognized % column. Available columns: %',
+                missing_columns,
+                (SELECT string_agg(column_name, ', ' ORDER BY ordinal_position)
+                 FROM information_schema.columns
+                 WHERE table_schema = 'public' AND table_name = 'audit_log');
+        END IF;
+
+        IF details_column IS NOT NULL THEN
+            old_values_expression := format('to_jsonb(al.%I) -> ''before''', details_column);
+            new_values_expression := format('to_jsonb(al.%I) -> ''after''', details_column);
+        ELSE
+            old_values_expression := CASE WHEN old_values_column IS NULL
+                THEN 'NULL::jsonb' ELSE format('to_jsonb(al.%I)', old_values_column) END;
+            new_values_expression := CASE WHEN new_values_column IS NULL
+                THEN 'NULL::jsonb' ELSE format('to_jsonb(al.%I)', new_values_column) END;
+        END IF;
+
+        EXECUTE format($view$
             CREATE VIEW public.v_audit_log_viewer
             WITH (security_invoker = true) AS
             SELECT
-                al.id AS audit_id,
-                al."timestamp" AS created_at,
-                al.actor AS performed_by,
-                al.entity AS module_table,
-                al."entityId"::text AS record_pk,
-                al.action AS raw_action,
-                CASE UPPER(TRIM(COALESCE(al.action, '')))
+                al.%1$I AS audit_id,
+                al.%2$I::timestamptz AS created_at,
+                al.%3$I::text AS performed_by,
+                al.%4$I::text AS module_table,
+                al.%5$I::text AS record_pk,
+                al.%6$I::text AS raw_action,
+                CASE UPPER(TRIM(COALESCE(al.%6$I::text, '')))
                     WHEN 'INSERT' THEN 'CREATED'
                     WHEN 'CREATED' THEN 'CREATED'
+                    WHEN 'ADD' THEN 'CREATED'
                     WHEN 'UPDATE' THEN 'EDITED'
                     WHEN 'EDITED' THEN 'EDITED'
+                    WHEN 'EDIT' THEN 'EDITED'
                     WHEN 'RIGHTS_UPDATED' THEN 'EDITED'
                     WHEN 'BLOCKED' THEN 'EDITED'
                     WHEN 'UNBLOCKED' THEN 'EDITED'
@@ -113,10 +209,11 @@ BEGIN
                     WHEN 'RESTORED' THEN 'RESTORED'
                     ELSE 'UNKNOWN'
                 END AS action_category,
-                al.details -> 'before' AS old_values,
-                al.details -> 'after' AS new_values
+                %7$s AS old_values,
+                %8$s AS new_values
             FROM public.audit_log al
-        $view$;
+        $view$, id_column, timestamp_column, actor_column, entity_column,
+            record_column, action_column, old_values_expression, new_values_expression);
     END IF;
 END
 $audit_view$;
