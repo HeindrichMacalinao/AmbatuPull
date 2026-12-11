@@ -88,7 +88,7 @@ function LoginForm() {
 
   return (
     <div className="min-h-[calc(100vh-8rem)] flex items-center justify-center p-4 py-8">
-      <div className="login-card w-full max-w-md bg-white dark:bg-slate-900 rounded-xl shadow-md border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-xl shadow-md border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors">
         {/* Top Header */}
         <div className="bg-slate-900 border-b border-slate-800 px-6 py-6 text-white text-center">
           <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center text-white mx-auto mb-2.5 shadow-xs">
