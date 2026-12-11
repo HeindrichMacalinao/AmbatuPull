@@ -53,16 +53,14 @@ export default function PriceHistoryModal({ product, role, user, onClose }: {
   const [unitPrice, setUnitPrice] = useState('');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
-  const [deleteRecord, setDeleteRecord] = useState<PriceRecord | null>(null);
-  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting && !deleteSubmitting) onClose();
+      if (event.key === 'Escape' && !submitting) onClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [deleteSubmitting, onClose, submitting]);
+  }, [onClose, submitting]);
 
   useEffect(() => {
     if (role !== 'User' || !user?.userId) {
@@ -161,26 +159,11 @@ export default function PriceHistoryModal({ product, role, user, onClose }: {
       setSubmitting(false);
     }
   };
-  const deletePrice = async () => {
-    if (!deleteRecord) return;
-    setDeleteSubmitting(true);
-    try {
-      const response = await fetch(`/api/products/${encodeURIComponent(product.prodCode)}/prices/${encodeURIComponent(deleteRecord.effDate)}`, {
-        method: 'DELETE',
-        headers: requestHeaders(role, user),
-      });
-      if (!response.ok) throw new Error(await readError(response));
-      setDeleteRecord(null);
-      await loadPrices();
-    } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : 'Unable to delete price record.');
-    } finally {
-      setDeleteSubmitting(false);
-    }
-  };
-
-  const canDelete = isAdmin || (!rightsError && rights.includes('price.delete'));
   const canUpdatePrice = isAdmin || (!rightsError && (rights.includes('price.add') || rights.includes('price.edit')));
+  const todayInManila = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const visiblePrices = priceView === 'Price'
+    ? prices.filter((price) => price.effDate <= todayInManila).slice(0, 1)
+    : prices;
   return (
     <div className="price-history-modal fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && onClose()}>
       <div role="dialog" aria-modal="true" aria-labelledby="price-history-title" className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
@@ -192,11 +175,10 @@ export default function PriceHistoryModal({ product, role, user, onClose }: {
           {isAdmin && <div className="flex items-center justify-between border-b"><div className="flex gap-1">{(['Price', 'History'] as const).map((view) => <button key={view} type="button" role="tab" aria-selected={priceView === view} onClick={() => setPriceView(view)} className={`px-3 py-2 text-sm font-semibold border-b-2 -mb-px ${priceView === view ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500'}`}>{view}</button>)}</div>{canUpdatePrice && <button type="button" onClick={() => openForm('add')} className="mb-2 inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-3 text-sm font-semibold text-white"><Plus className="h-4 w-4" />Update Price</button>}</div>}
           {rightsError && role === 'User' && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm">Price permissions could not be loaded. Administrative price actions are unavailable.</p>}
           {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</p>}
-          <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="border-b bg-slate-50 text-xs font-semibold uppercase"><tr><th className="px-4 py-3">EFFECTIVE DATE</th><th className="px-4 py-3">UNIT PRICE</th>{isAdmin && <><th className="px-4 py-3">STATUS</th><th className="px-4 py-3">STAMP</th></>}{canDelete && <th className="px-4 py-3 text-right">ACTIONS</th>}</tr></thead><tbody className="divide-y">{loading ? <tr><td colSpan={isAdmin ? 5 : canDelete ? 3 : 2} className="px-4 py-10 text-center text-slate-500">Loading price history…</td></tr> : prices.length === 0 ? <tr><td colSpan={isAdmin ? 5 : canDelete ? 3 : 2} className="px-4 py-10 text-center text-slate-500">{isAdmin ? "No price records found. Use 'Update Price' to add one." : 'No price records found for this product.'}</td></tr> : prices.map((price) => <tr key={`${price.prodCode}-${price.effDate}`} className={price.status === 'Inactive' ? 'bg-slate-100' : ''}><td className="px-4 py-3 font-mono">{price.effDate}</td><td className="px-4 py-3">₱{Number(price.unitPrice).toFixed(2)}</td>{isAdmin && <><td className="px-4 py-3">{price.status || 'Active'}</td><td className="px-4 py-3 text-xs text-slate-500">{price.stamp || '—'}</td></>}{canDelete && <td className="px-4 py-3"><div className="flex justify-end gap-2"><button type="button" onClick={() => setDeleteRecord(price)} className="h-8 rounded-md border border-rose-200 px-2.5 text-xs font-semibold text-rose-700">Delete</button></div></td>}</tr>)}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-sm"><thead className="border-b bg-slate-50 text-xs font-semibold uppercase"><tr><th className="px-4 py-3">EFFECTIVE DATE</th><th className="px-4 py-3">UNIT PRICE</th>{isAdmin && <><th className="px-4 py-3">STATUS</th><th className="px-4 py-3">STAMP</th></>}</tr></thead><tbody className="divide-y">{loading ? <tr><td colSpan={isAdmin ? 4 : 2} className="px-4 py-10 text-center text-slate-500">Loading price history…</td></tr> : visiblePrices.length === 0 ? <tr><td colSpan={isAdmin ? 4 : 2} className="px-4 py-10 text-center text-slate-500">{isAdmin ? "No price records found. Use 'Update Price' to add one." : 'No price records found for this product.'}</td></tr> : visiblePrices.map((price) => <tr key={`${price.prodCode}-${price.effDate}`} className={price.status === 'Inactive' ? 'bg-slate-100' : ''}><td className="px-4 py-3 font-mono">{price.effDate}</td><td className="px-4 py-3">₱{Number(price.unitPrice).toFixed(2)}</td>{isAdmin && <><td className="px-4 py-3">{price.status || 'Active'}</td><td className="px-4 py-3 text-xs text-slate-500">{price.stamp || '—'}</td></>}</tr>)}</tbody></table></div>
         </div>
       </div>
       {formMode && <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-950/50 p-4" onMouseDown={(event) => event.currentTarget === event.target && closeForm()}><div role="dialog" aria-modal="true" className="w-full max-w-md rounded-xl border bg-white shadow-xl"><div className="flex items-center justify-between border-b px-5 py-4"><h3 className="font-bold">Update Price</h3><button type="button" onClick={closeForm} aria-label="Close price form"><X className="h-4 w-4" /></button></div><form onSubmit={submitForm}><div className="space-y-4 px-5 py-5">{formErrors.server && <p role="alert" className="text-sm text-rose-700">{formErrors.server}</p>}<div><label className="mb-1.5 block text-sm font-semibold">Effective Date *</label><input type="date" value={effDate} disabled={submitting} onChange={(event) => setEffDate(event.target.value)} className="h-10 w-full rounded-lg border px-3" />{formErrors.effDate && <p className="mt-1 text-xs text-rose-700">{formErrors.effDate}</p>}</div><div><label className="mb-1.5 block text-sm font-semibold">Unit Price *</label><input type="number" min="0.01" step="0.01" value={unitPrice} disabled={submitting} onChange={(event) => setUnitPrice(event.target.value)} className="h-10 w-full rounded-lg border px-3" />{formErrors.unitPrice && <p className="mt-1 text-xs text-rose-700">{formErrors.unitPrice}</p>}</div></div><div className="flex justify-end gap-2 border-t px-5 py-4"><button type="button" disabled={submitting} onClick={closeForm} className="h-10 rounded-lg border px-4 text-sm font-semibold">Cancel</button><button type="submit" disabled={submitting} className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white">{submitting ? 'Saving…' : 'Save Price'}</button></div></form></div></div>}
-      {deleteRecord && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-4"><div role="alertdialog" aria-modal="true" className="w-full max-w-md rounded-xl border bg-white shadow-xl"><div className="px-5 py-5"><p className="text-sm">Are you sure you want to delete this record? This action will deactivate the record.</p></div><div className="flex justify-end gap-2 border-t px-5 py-4"><button type="button" disabled={deleteSubmitting} onClick={() => setDeleteRecord(null)} className="h-10 rounded-lg border px-4 text-sm font-semibold">Cancel</button><button type="button" disabled={deleteSubmitting} onClick={() => void deletePrice()} className="h-10 rounded-lg bg-rose-600 px-4 text-sm font-semibold text-white">{deleteSubmitting ? 'Deleting…' : 'Delete'}</button></div></div></div>}
     </div>
   );
 }
