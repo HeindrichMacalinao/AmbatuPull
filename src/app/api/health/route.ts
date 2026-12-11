@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
-import { isSupabaseConfigured, getSqliteDb } from '@/lib/erp-db';
+import { isSupabaseConfigured, isPostgresConfigured, getPgPool, getSqliteDb } from '@/lib/erp-db';
 import { getAdminClient } from '@/lib/supabase/admin';
 
 export async function GET() {
   const started = Date.now();
+  let postgresConnected = false;
+  let postgresMessage: string = 'Not configured';
   let supabaseConnected = false;
   let supabaseMessage: string = 'Not configured or offline (local HopeERP.db active)';
   let sqliteConnected = false;
@@ -20,6 +22,18 @@ export async function GET() {
     counts = { customers: cust?.c || 0, users: users?.c || 0 };
   } catch (e: any) {
     sqliteConnected = false;
+  }
+
+  // Check PostgreSQL if configured
+  if (isPostgresConfigured()) {
+    try {
+      const pool = getPgPool();
+      await pool.query('SELECT 1');
+      postgresConnected = true;
+      postgresMessage = 'Connected to PostgreSQL';
+    } catch (err: any) {
+      postgresMessage = `PostgreSQL unreachable: ${err.message}`;
+    }
   }
 
   // Check Supabase if configured
@@ -47,7 +61,16 @@ export async function GET() {
     timestamp: new Date().toISOString(),
     latencyMs: Date.now() - started,
     database: {
-      activeEngine: supabaseConnected ? 'Supabase Cloud (PostgreSQL)' : 'Local SQLite Engine (HopeERP.db)',
+      activeEngine: postgresConnected
+        ? 'PostgreSQL (Direct)'
+        : supabaseConnected
+        ? 'Supabase Cloud (PostgreSQL)'
+        : 'Local SQLite Engine (HopeERP.db)',
+      postgres: {
+        configured: isPostgresConfigured(),
+        connected: postgresConnected,
+        status: postgresMessage,
+      },
       sqlite: {
         connected: sqliteConnected,
         recordCounts: counts,
