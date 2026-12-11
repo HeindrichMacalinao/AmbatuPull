@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { updateProduct, softDeleteProduct, restoreProduct, getSqliteDb, getUserGrantedRights, ALLOWED_PRODUCT_UNITS } from '@/lib/erp-db';
+import { updateProduct, softDeleteProduct, restoreProduct, getSqliteDb, getUserGrantedRights, ALLOWED_PRODUCT_UNITS, isSupabaseConfigured } from '@/lib/erp-db';
+import { getAdminClient } from '@/lib/supabase/admin';
 
 async function assertEditProductRight(request: Request) {
   const role = request.headers.get('x-user-role') || 'User';
@@ -29,7 +30,26 @@ async function assertEditProductRight(request: Request) {
 async function assertDeleteProductRight(request: Request) {
   const role = request.headers.get('x-user-role') || 'User';
   if (role === 'Admin' || role === 'Superadmin') return;
-  throw Object.assign(new Error('Forbidden'), { status: 403 });
+
+  if (role !== 'User') {
+    const error = new Error('Forbidden');
+    (error as any).status = 403;
+    throw error;
+  }
+
+  const userId = Number(request.headers.get('x-user-id'));
+  if (!Number.isInteger(userId) || userId <= 0) {
+    const error = new Error('Unauthorized: user identity is required');
+    (error as any).status = 401;
+    throw error;
+  }
+
+  const rights = await getUserGrantedRights(userId);
+  if (!rights.includes('product.delete') && !rights.includes('*')) {
+    const error = new Error("Forbidden: missing required permission 'product.delete'");
+    (error as any).status = 403;
+    throw error;
+  }
 }
 
 export async function GET(
@@ -38,9 +58,39 @@ export async function GET(
 ) {
   try {
     const { prodCode } = await params;
-    const db = getSqliteDb();
     const role = request.headers.get('x-user-role') || 'User';
     const isUser = role !== 'Admin' && role !== 'Superadmin';
+    if (isSupabaseConfigured()) {
+      const supabase = getAdminClient();
+      const { data: row, error } = await supabase
+        .from('product')
+        .select('prodcode, description, unit, is_deleted, stamp')
+        .eq('prodcode', prodCode)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      if (!row || (isUser && row.is_deleted)) {
+        return NextResponse.json({ error: 'Product not found' }, { status: 404 });
+      }
+      const unitPriceQuery = await supabase
+        .from('pricehist')
+        .select('unitprice')
+        .eq('prodcode', prodCode)
+        .eq('is_deleted', false)
+        .lte('effdate', new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10))
+        .order('effdate', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (unitPriceQuery.error) throw new Error(unitPriceQuery.error.message);
+      const product = {
+        prodCode: row.prodcode,
+        description: row.description,
+        unit: row.unit ?? null,
+        currentPrice: unitPriceQuery.data ? Number(unitPriceQuery.data.unitprice) : null,
+        ...(!isUser ? { status: row.is_deleted ? 'Inactive' : 'Active', stamp: row.stamp } : {}),
+      };
+      return NextResponse.json({ product, ...product });
+    }
+    const db = getSqliteDb();
 
     const row = db.prepare(`
       SELECT p.prodCode, p.description, p.unit, p.status, p.stamp,
@@ -98,6 +148,18 @@ export async function PUT(
     const { prodCode } = await params;
     const body = await request.json();
 
+    let newProdCode: string | undefined;
+    if (body.prodCode !== undefined) {
+      const trimmedCode = typeof body.prodCode === 'string' ? body.prodCode.trim() : '';
+      if (!trimmedCode || trimmedCode.length > 10 || !/^[A-Za-z0-9_-]+$/.test(trimmedCode)) {
+        return NextResponse.json(
+          { error: 'Product code is required and must contain only letters, numbers, dashes, or underscores (max 10 characters)' },
+          { status: 400 }
+        );
+      }
+      newProdCode = trimmedCode;
+    }
+
     let description: string | undefined = undefined;
     if (body.description !== undefined) {
       const trimmedDesc = String(body.description).trim();
@@ -127,6 +189,7 @@ export async function PUT(
 
     const updated = await updateProduct({
       prodCode,
+      newProdCode,
       description,
       unit,
       actor,

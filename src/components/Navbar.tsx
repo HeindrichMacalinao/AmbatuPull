@@ -26,6 +26,7 @@ export default function Navbar() {
   const [healthInfo, setHealthInfo] = useState<any>(null);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   useEffect(() => {
     // Read logged in user from localStorage
@@ -60,12 +61,22 @@ export default function Navbar() {
     setMobileMenuOpen(false);
   }, [pathname]);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    setLogoutError('');
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Unable to end the server session. Please try again.');
+    } catch (error) {
+      setLogoutError(
+        error instanceof Error ? error.message : 'Unable to end the server session. Please try again.'
+      );
+      return;
+    }
+
     localStorage.removeItem('erp_user');
     setCurrentUser(null);
     setUserDropdownOpen(false);
     setMobileMenuOpen(false);
-    document.cookie = 'erp_session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;';
     router.push('/login');
   };
 
@@ -80,6 +91,11 @@ export default function Navbar() {
             <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white shadow-xs group-hover:bg-blue-500 transition">
               H
             </div>
+            {logoutError && (
+              <p className="border-t border-rose-900 bg-rose-950 px-4 py-2 text-center text-xs text-rose-200" role="alert">
+                {logoutError}
+              </p>
+            )}
             <div>
               <div className="font-bold text-sm sm:text-base tracking-tight text-white group-hover:text-blue-300 transition flex items-center gap-1.5 leading-tight">
                 Hope, Inc. ERP

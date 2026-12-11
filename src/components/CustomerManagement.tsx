@@ -234,6 +234,7 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [counts, setCounts] = useState<Record<StatusFilter, number>>({ Active: 0, Inactive: 0, All: 0 });
   const [loading, setLoading] = useState(true);
+  const hasLoadedCustomers = useRef(false);
   const [listError, setListError] = useState('');
   const [userRights, setUserRights] = useState<string[]>([]);
   const [rightsError, setRightsError] = useState(false);
@@ -325,7 +326,7 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
+    if (!hasLoadedCustomers.current) setLoading(true);
     setListError('');
     const params = new URLSearchParams();
     if (debouncedSearch) params.set('search', debouncedSearch);
@@ -346,7 +347,10 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
       setCustomers([]);
       setListError(error instanceof Error ? error.message : 'Failed to load customers');
     }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        hasLoadedCustomers.current = true;
+        setLoading(false);
+      }
     });
     return () => controller.abort();
   }, [debouncedSearch, isAdmin, role, statusFilter, user]);
@@ -362,8 +366,9 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
     setCustomers(Array.isArray(data.customers) ? data.customers.map((customer: CustomerRecord) => ({ ...customer, status: customer.status || 'Active' })) : []);
   }, [debouncedSearch, isAdmin, refreshCounts, role, statusFilter, user]);
 
-  const canEdit = role === 'User' && userRights.includes('customer.edit') && !rightsLoading && !rightsError;
-  const canDelete = role === 'User' && userRights.includes('customer.delete') && !rightsLoading && !rightsError;
+  const canAdd = isAdmin || (role === 'User' && userRights.includes('customer.add') && !rightsLoading && !rightsError);
+  const canEdit = isAdmin || (role === 'User' && userRights.includes('customer.edit') && !rightsLoading && !rightsError);
+  const canDelete = isAdmin || (role === 'User' && userRights.includes('customer.delete') && !rightsLoading && !rightsError);
 
   const openAdd = () => {
     setFormMode('add');
@@ -462,7 +467,7 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
           <h1 id="customer-management-title" className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Customer Management</h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Manage customer records and payment terms.</p>
         </div>
-        {isAdmin && (
+        {canAdd && (
           <button type="button" onClick={openAdd} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-blue-500">
             <Plus aria-hidden="true" className="h-4 w-4" /> Add Customer
           </button>
@@ -496,35 +501,34 @@ export default function CustomerManagement({ role, user }: CustomerManagementPro
                 <th scope="col" className="px-4 py-3">ADDRESS</th>
                 <th scope="col" className="px-4 py-3">PAY TERMS</th>
                 {isAdmin && <><th scope="col" className="px-4 py-3">STATUS</th><th scope="col" className="px-4 py-3">STAMP</th></>}
-                <th scope="col" className="px-4 py-3 text-right">ACTIONS</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
-                <tr><td colSpan={isAdmin ? 7 : 5} className="px-4 py-10 text-center text-sm text-slate-500">Loading customers…</td></tr>
+                <tr><td colSpan={isAdmin ? 6 : 4} className="px-4 py-10 text-center text-sm text-slate-500">Loading customers…</td></tr>
               ) : customers.length === 0 ? (
-                <tr><td colSpan={isAdmin ? 7 : 5} className="px-4 py-10 text-center text-sm text-slate-500">{listError ? 'Customers unavailable.' : 'No customers found.'}</td></tr>
+                <tr><td colSpan={isAdmin ? 6 : 4} className="px-4 py-10 text-center text-sm text-slate-500">{listError ? 'Customers unavailable.' : 'No customers found.'}</td></tr>
               ) : customers.map((customer) => {
                 const status = customer.status || 'Active';
                 return (
                   <tr key={customer.custNo} className={`transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 ${status === 'Inactive' ? 'bg-slate-100 dark:bg-slate-800/70' : ''}`}>
                     <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-slate-900 dark:text-slate-100">{customer.custNo}</td>
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-800 dark:text-slate-200">{customer.custName}</td>
-                    <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{customer.address || '—'}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{customer.payTerms || '—'}</td>
-                    {isAdmin && <><td className="whitespace-nowrap px-4 py-3"><CustomerStatusBadge status={status} /></td><td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">{customer.stamp || '—'}</td></>}
-                    <td className="px-4 py-3">
-                      <div className="flex justify-end gap-2 whitespace-nowrap">
+                    <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200">
+                      <div>{customer.custName}</div>
+                      <div className="mt-1 flex flex-wrap gap-2">
                         {(isAdmin || canEdit) && (
-                          <button type="button" onClick={() => openEdit(customer)} className="h-8 rounded-md border border-slate-200 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" aria-label={`Edit ${customer.custName}`}>Edit</button>
+                          <button type="button" onClick={() => openEdit(customer)} className="h-7 rounded-md border border-slate-200 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800" aria-label={`Edit ${customer.custName}`}>Edit</button>
                         )}
                         {status === 'Inactive' && isAdmin ? (
-                          <button type="button" onClick={() => void restoreCustomer(customer)} className="h-8 rounded-md border border-emerald-200 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/60" aria-label={`Restore ${customer.custName}`}>Restore</button>
+                          <button type="button" onClick={() => void restoreCustomer(customer)} className="h-7 rounded-md border border-emerald-200 px-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/60" aria-label={`Restore ${customer.custName}`}>Restore</button>
                         ) : ((isAdmin || canDelete) && (
-                          <button type="button" onClick={() => setDeleteCustomer(customer)} className="h-8 rounded-md border border-rose-200 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40" aria-label={`Delete ${customer.custName}`}>Delete</button>
+                          <button type="button" onClick={() => setDeleteCustomer(customer)} className="h-7 rounded-md border border-rose-200 px-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40" aria-label={`Delete ${customer.custName}`}>Delete</button>
                         ))}
                       </div>
                     </td>
+                    <td className="px-4 py-3 text-slate-500 dark:text-slate-400">{customer.address || '—'}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{customer.payTerms || '—'}</td>
+                    {isAdmin && <><td className="whitespace-nowrap px-4 py-3"><CustomerStatusBadge status={status} /></td><td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">{customer.stamp || '—'}</td></>}
                   </tr>
                 );
               })}

@@ -1,6 +1,16 @@
 # Hope, Inc. ERP — 8-Week Module Roadmap & Sprint Architecture
 
-This document formalizes the complete module-to-sprint delivery roadmap for **Hope, Inc. ERP**, mapping all six core modules across four 2-week sprints (8-week semester schedule) and defining the GitHub Project board governance rules.
+This document tracks the delivered ERP module baseline and current engineering validation work. The original four-sprint plan is retained as a feature map; sprint labels are not a live schedule or a claim that every feature is production-ready.
+
+## Current Status
+
+| Area | Current status |
+| :--- | :--- |
+| PostgreSQL / Supabase data paths | Production application data uses Supabase PostgreSQL. SQLite is disabled in production and retained only for local development and tests. |
+| Customers, products, prices, HR, sales, payments, and reports | Feature implementations are present; CRUD and cross-module lifecycle behavior require ongoing regression testing. |
+| Authentication and RBAC | Session-cookie authentication exists. API authorization and role-specific access are being hardened; UI role labels are not an authorization boundary. |
+| Database migrations | Supabase PostgreSQL and local SQLite migrations are maintained separately. Production must use PostgreSQL; validate Supabase migrations in staging before production. |
+| Roadmap phase | Sprint 4 acceptance testing; verify the delivered Sprint 1–4 modules and PostgreSQL data paths. |
 
 ---
 
@@ -23,7 +33,7 @@ As outlined in the **Student Guide §1.1**, the ERP integrates six distinct busi
 
 The project adheres to strict team quotas (30 PRs per sprint × 4 sprints = 120 total PRs):
 
-### Planned PR Targets by Role
+### Original PR Targets by Role
 
 | Team Member | Role | S1 Planned | S2 Planned | S3 Planned | S4 Planned | Total Planned PRs |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |

@@ -23,7 +23,7 @@ export async function GET(
   } catch (err: any) {
     console.error('[API GET /api/users/:id/rights] error:', err);
     return NextResponse.json(
-      { error: err.message || 'Failed to retrieve rights' },
+      { error: 'Failed to retrieve rights' },
       { status: 500 }
     );
   }
@@ -55,9 +55,10 @@ export async function POST(
     });
   } catch (err: any) {
     console.error('[API POST /api/users/:id/rights] error:', err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
     return NextResponse.json(
-      { error: err.message || 'Failed to update user rights' },
-      { status: err.status || 500 }
+      { error: status < 500 ? err.message : 'Failed to update user rights' },
+      { status }
     );
   }
 }

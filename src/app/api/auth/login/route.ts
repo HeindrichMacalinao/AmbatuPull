@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getUserByEmail } from '@/lib/erp-db';
+import { createSessionToken, SESSION_TTL_SECONDS } from '@/db/sessionTokens.cjs';
 
 export async function POST(request: Request) {
   try {
@@ -48,14 +49,11 @@ export async function POST(request: Request) {
     }
 
     const { passwordHash, ...userProfile } = user;
-    const sessionToken = Buffer.from(
-      JSON.stringify({ userId: userProfile.userId, email: userProfile.email, role: userProfile.role, ts: Date.now() })
-    ).toString('base64');
+    const sessionToken = createSessionToken(userProfile.userId);
 
     const response = NextResponse.json({
       message: 'Authentication successful',
       user: userProfile,
-      token: sessionToken,
     });
 
     // Set HTTP-only cookie for session persistence
@@ -64,7 +62,7 @@ export async function POST(request: Request) {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 60 * 60 * 24 * 7, // 7 days
+      maxAge: SESSION_TTL_SECONDS,
     });
 
     return response;

@@ -59,12 +59,12 @@ function LoginForm() {
         throw new Error(data.error || 'Authentication failed');
       }
 
-      setSuccess(`Signed in successfully as ${data.user.firstName} ${data.user.lastName} (${data.user.role})`);
       localStorage.setItem('erp_user', JSON.stringify(data.user));
-
-      setTimeout(() => {
-        router.push('/dashboard');
-      }, 600);
+      sessionStorage.setItem(
+        'erp_sign_in_notice',
+        `Signed in successfully as ${data.user.firstName} ${data.user.lastName} (${data.user.role})`
+      );
+      router.replace('/dashboard');
     } catch (err: any) {
       setError(err.message || 'Login failed');
     } finally {

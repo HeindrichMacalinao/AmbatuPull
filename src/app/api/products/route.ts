@@ -54,9 +54,9 @@ export async function POST(request: Request) {
     const { prodCode, description, unit } = body;
 
     const trimmedCode = typeof prodCode === 'string' ? prodCode.trim() : '';
-    if (!trimmedCode || trimmedCode.length > 10) {
+    if (!trimmedCode || trimmedCode.length > 5) {
       return NextResponse.json(
-        { error: 'Product code is required and must not exceed 10 characters' },
+        { error: 'Product code is required and must not exceed 5 characters' },
         { status: 400 }
       );
     }

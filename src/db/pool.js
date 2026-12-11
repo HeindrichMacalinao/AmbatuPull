@@ -14,31 +14,36 @@ let pool = null;
 function createPool(dbConfig = {}) {
   if (pool) return pool;
 
-  const connectionString = dbConfig.connectionString || process.env.DATABASE_URL;
-  const poolConfig = connectionString
+  const connectionString =
+    dbConfig.connectionString || process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  const connectionOptions = connectionString
     ? {
         connectionString,
-        ssl: connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
-          ? false
-          : { rejectUnauthorized: false },
-        max: 10,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 5000,
-        keepAlive: true,
+        ssl:
+          connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
+            ? false
+            : { rejectUnauthorized: false },
       }
     : {
         host: dbConfig.host || process.env.DB_HOST || process.env.PGHOST || 'localhost',
         port: Number(dbConfig.port || process.env.DB_PORT || process.env.PGPORT || 5432),
         user: dbConfig.user || process.env.DB_USER || process.env.PGUSER || 'erp_user',
-        password: dbConfig.password || process.env.DB_PASS || process.env.DB_PASSWORD || process.env.PGPASSWORD || '',
+        password:
+          dbConfig.password ||
+          process.env.DB_PASS ||
+          process.env.DB_PASSWORD ||
+          process.env.PGPASSWORD ||
+          '',
         database: dbConfig.database || process.env.DB_NAME || process.env.PGDATABASE || 'erp_db',
-        max: 10,
-        idleTimeoutMillis: 30000,
-        connectionTimeoutMillis: 5000,
-        keepAlive: true,
       };
 
-  pool = new Pool(poolConfig);
+  pool = new Pool({
+    ...connectionOptions,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 5000,
+    keepAlive: true,
+  });
 
   // An idle client emitting an error (e.g. DB restarted) must not crash Node.
   pool.on('error', (err) => {

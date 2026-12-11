@@ -20,7 +20,6 @@ import {
   Key,
   ExternalLink,
   ChevronRight,
-  SlidersHorizontal,
   Server,
   Layers,
   FileText,
@@ -31,6 +30,10 @@ import {
 import type { RoleName, AppUser } from '@/types/erp';
 import CustomerManagement from '@/components/CustomerManagement';
 import ProductManagement from '@/components/ProductManagement';
+import HumanResourcesManagement from '@/components/HumanResourcesManagement';
+import SalesManagement from '@/components/SalesManagement';
+import ReportsManagement from '@/components/ReportsManagement';
+import AuditLogViewer from '@/components/AuditLogViewer';
 
 type DashboardTab =
   | 'overview'
@@ -46,29 +49,89 @@ export default function DashboardPage() {
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [activeRole, setActiveRole] = useState<RoleName>('User');
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
+  const [salesView, setSalesView] = useState<'orders' | 'receipts'>('orders');
   const [metrics, setMetrics] = useState<any>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(true);
+  const [userRights, setUserRights] = useState<string[]>([]);
+  const [rightsLoading, setRightsLoading] = useState(true);
+  const [welcomeNotice, setWelcomeNotice] = useState('');
 
   useEffect(() => {
-    // 1. Sync current user from local storage
-    const saved = localStorage.getItem('erp_user');
-    if (saved) {
-      try {
-        const u = JSON.parse(saved);
-        setCurrentUser(u);
-        if (u.role) setActiveRole(u.role);
-      } catch {}
+    const controller = new AbortController();
+    fetch('/api/auth/session', { signal: controller.signal, cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data.user) throw new Error('Authentication required');
+        setCurrentUser(data.user);
+        setActiveRole(data.user.role);
+        if (Array.isArray(data.rights)) setUserRights(data.rights);
+        const pendingNotice = sessionStorage.getItem('erp_sign_in_notice');
+        if (pendingNotice) {
+          setWelcomeNotice(pendingNotice);
+          sessionStorage.removeItem('erp_sign_in_notice');
+          window.setTimeout(() => setWelcomeNotice(''), 5000);
+        }
+        fetch('/api/dashboard/metrics', { signal: controller.signal })
+          .then((response) => response.json())
+          .then((metricsData) => setMetrics(metricsData))
+          .catch(() => setMetrics(null))
+          .finally(() => setLoadingMetrics(false));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) window.location.replace('/login');
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    if (currentUser.role !== 'User') {
+      setUserRights([]);
+      setRightsLoading(false);
+      return;
     }
 
-    // 2. Fetch live metrics
-    fetch('/api/dashboard/metrics')
-      .then((r) => r.json())
-      .then((data) => {
-        setMetrics(data);
-        setLoadingMetrics(false);
+    const controller = new AbortController();
+    setRightsLoading(true);
+    fetch(`/api/users/${currentUser.userId}/rights`, { signal: controller.signal })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Failed to load permissions');
+        setUserRights(Array.isArray(data.grantedRights) ? data.grantedRights : []);
       })
-      .catch(() => setLoadingMetrics(false));
-  }, []);
+      .catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setUserRights([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRightsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [currentUser]);
+
+  const hasUserRight = (right: string) =>
+    userRights.includes(right) || userRights.includes('*');
+  const canUseSales =
+    activeRole !== 'User' ||
+    (!rightsLoading && (
+      hasUserRight('sale.add') ||
+      hasUserRight('sale.edit') ||
+      hasUserRight('sale.delete') ||
+      hasUserRight('saledetail.view') ||
+      hasUserRight('saledetail.add') ||
+      hasUserRight('saledetail.edit') ||
+      hasUserRight('saledetail.delete')
+    ));
+  const canUseReports =
+    activeRole !== 'User' ||
+    (!rightsLoading && userRights.some((right) => right.startsWith('report.') || right === '*'));
+
+  useEffect(() => {
+    if (activeTab === 'sales' && !rightsLoading && !canUseSales) setActiveTab('overview');
+    if (activeTab === 'reports' && !canUseReports) setActiveTab('overview');
+  }, [activeTab, canUseReports, canUseSales, rightsLoading]);
 
   // Tab definitions
   const navTabs: {
@@ -145,10 +208,18 @@ export default function DashboardPage() {
     },
   ];
 
+  const authorizedNavTabs = navTabs.filter(
+    (tab) =>
+      (tab.id !== 'users' || currentUser?.role === 'Admin' || currentUser?.role === 'Superadmin') &&
+      (tab.id !== 'system' || currentUser?.role === 'Superadmin') &&
+      (tab.id !== 'sales' || canUseSales) &&
+      (tab.id !== 'reports' || canUseReports)
+  );
+
   const groupedTabs = {
-    Operations: navTabs.filter((t) => t.group === 'Operations'),
-    'Catalog & Supply': navTabs.filter((t) => t.group === 'Catalog & Supply'),
-    'Governance & BI': navTabs.filter((t) => t.group === 'Governance & BI'),
+    Operations: authorizedNavTabs.filter((t) => t.group === 'Operations'),
+    'Catalog & Supply': authorizedNavTabs.filter((t) => t.group === 'Catalog & Supply'),
+    'Governance & BI': authorizedNavTabs.filter((t) => t.group === 'Governance & BI'),
   };
 
   return (
@@ -178,28 +249,13 @@ export default function DashboardPage() {
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Hope, Inc. Unified Relational Engine &bull; Dual-Mode Supabase Cloud Sync
+              Hope, Inc. Operations Platform &bull; PostgreSQL Production Database
             </p>
           </div>
         </div>
 
-        {/* Perspective simulation switcher & direct actions */}
+        {/* Direct actions */}
         <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">View As:</span>
-            <select
-              value={activeRole}
-              onChange={(e) => setActiveRole(e.target.value as RoleName)}
-              className="bg-transparent font-semibold text-slate-900 dark:text-slate-100 focus:outline-none cursor-pointer text-xs"
-              aria-label="Simulate role perspective"
-            >
-              <option value="Superadmin">Superadmin</option>
-              <option value="Admin">Admin</option>
-              <option value="User">User</option>
-            </select>
-          </div>
-
           {(activeRole === 'Admin' || activeRole === 'Superadmin') && (
             <Link
               href="/users"
@@ -211,6 +267,12 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {welcomeNotice && (
+        <div role="status" className="fixed right-4 top-4 z-[80] rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg dark:border-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+          {welcomeNotice}
+        </div>
+      )}
 
       {/* Main Layout: Left Sidebar Tabs + Right Workbench Canvas */}
       <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -250,7 +312,10 @@ export default function DashboardPage() {
                       type="button"
                       role="tab"
                       aria-selected={isSelected}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        if (tab.id === 'sales') setSalesView('orders');
+                        setActiveTab(tab.id);
+                      }}
                       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition text-left focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isSelected
                           ? 'bg-blue-600 text-white shadow-xs font-semibold'
@@ -305,7 +370,7 @@ export default function DashboardPage() {
           {activeTab === 'overview' && (
             <div className="space-y-6 animate-in fade-in">
               {/* 4 Primary KPI Summary Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <div className={`grid grid-cols-1 sm:grid-cols-2 ${activeRole === 'Admin' || activeRole === 'Superadmin' ? 'xl:grid-cols-4' : 'xl:grid-cols-3'} gap-4`}>
                 <div
                   onClick={() => setActiveTab('customers')}
                   className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
@@ -315,7 +380,7 @@ export default function DashboardPage() {
                     <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 group-hover:translate-x-0.5 transition" />
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.customersCount || 82}
+                    {loadingMetrics ? '...' : metrics?.customersCount ?? 0}
                   </div>
                   <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>Active accounts in CUSTOMER</span>
@@ -332,7 +397,7 @@ export default function DashboardPage() {
                     <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400 group-hover:translate-x-0.5 transition" />
                   </div>
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.productsCount || 57}
+                    {loadingMetrics ? '...' : metrics?.productsCount ?? 0}
                   </div>
                   <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>SKUs with chronological pricing</span>
@@ -340,26 +405,43 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <div
-                  onClick={() => setActiveTab('sales')}
-                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
-                    <span>Sales Orders</span>
-                    <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition" />
+                {activeRole === 'User' ? (
+                  <div className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs">
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
+                      <span>Sales Orders</span>
+                      <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
+                    </div>
+                    <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Orders logged in SALES</span>
+                    </div>
                   </div>
-                  <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.salesCount || 124}
-                  </div>
-                  <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span>Orders logged in SALES</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 transition" />
-                  </div>
-                </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => { setSalesView('orders'); setActiveTab('sales'); }}
+                    className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
+                      <span>Sales Orders</span>
+                      <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition" />
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
+                    </div>
+                    <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Orders logged in SALES</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 transition" />
+                    </div>
+                  </button>
+                )}
 
-                <div
-                  onClick={() => setActiveTab('sales')}
-                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
+                {(activeRole === 'Admin' || activeRole === 'Superadmin') && <button
+                  type="button"
+                  onClick={() => { setSalesView('receipts'); setActiveTab('sales'); }}
+                  className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer group"
                 >
                   <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
                     <span>Total Receipts</span>
@@ -368,7 +450,7 @@ export default function DashboardPage() {
                   <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
                     {loadingMetrics
                       ? '...'
-                      : `$${Number(metrics?.totalRevenue || 665326.58).toLocaleString(undefined, {
+                      : `$${Number(metrics?.totalRevenue ?? 0).toLocaleString(undefined, {
                           minimumFractionDigits: 2,
                           maximumFractionDigits: 2,
                         })}`}
@@ -377,7 +459,7 @@ export default function DashboardPage() {
                     <span>Revenue logged in PAYMENT</span>
                     <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 transition" />
                   </div>
-                </div>
+                </button>}
               </div>
 
               {/* Sprint Roadmap Progress & Quick Launcher Grid */}
@@ -394,7 +476,7 @@ export default function DashboardPage() {
                       </p>
                     </div>
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                      Sprint 1 Complete
+                      Sprint 4 Acceptance · Sprints 1–3 Delivered
                     </span>
                   </div>
 
@@ -409,7 +491,7 @@ export default function DashboardPage() {
                             Sprint 1: System Foundation &amp; 36-Rights RBAC
                           </h3>
                           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                            Active &bull; 100%
+                            Delivered
                           </span>
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
@@ -418,17 +500,17 @@ export default function DashboardPage() {
                       </div>
                     </div>
 
-                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold mt-0.5">
-                        2
+                    <div className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-bold mt-0.5">
+                        <Check className="w-3.5 h-3.5" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between">
                           <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             Sprint 2: Customer Registry &amp; Dynamic Pricing Engine
                           </h3>
-                          <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                            In Progress
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                            Delivered
                           </span>
                         </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
@@ -437,35 +519,35 @@ export default function DashboardPage() {
                       </div>
                     </div>
 
-                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/20 flex items-start gap-3 opacity-80">
-                      <div className="w-6 h-6 rounded-full bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center justify-center text-xs font-bold mt-0.5">
-                        3
+                    <div className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-bold mt-0.5">
+                        <Check className="w-3.5 h-3.5" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between">
                           <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             Sprint 3: Human Resources &amp; RA 10173 Privacy Gating
                           </h3>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Scheduled</span>
+                          <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">Delivered</span>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
                           Personnel profiles, department hierarchy, job codes, and Data Privacy Act salary gating.
                         </p>
                       </div>
                     </div>
 
-                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/20 flex items-start gap-3 opacity-80">
-                      <div className="w-6 h-6 rounded-full bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-300 flex items-center justify-center text-xs font-bold mt-0.5">
-                        4
+                    <div className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20 flex items-start gap-3">
+                      <div className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xs font-bold mt-0.5">
+                        <Check className="w-3.5 h-3.5" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between">
                           <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             Sprint 4: Sales Distribution &amp; Executive BI Reports
                           </h3>
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400">Scheduled</span>
+                          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">Delivered · Acceptance Testing</span>
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
                           Order transaction lines, auto-pricing derivation, receipt ledgers, and 7 management reports.
                         </p>
                       </div>
@@ -499,13 +581,13 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                      <Link
+                      {(activeRole === 'Admin' || activeRole === 'Superadmin') && <Link
                         href="/users"
                         className="w-full flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         <span>Open User Governance Matrix</span>
                         <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      </Link>}
                     </div>
                   </div>
 
@@ -515,10 +597,12 @@ export default function DashboardPage() {
                     </h3>
                     <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
                       <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      <span className="truncate">{metrics?.activeProvider || 'Hope Unified SQLite Engine'}</span>
+                      <span className="truncate">
+                        {loadingMetrics ? 'Checking PostgreSQL…' : metrics?.activeProvider || 'PostgreSQL unavailable'}
+                      </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      10 relational tables, 9 foreign key constraints, and automatic Supabase Cloud PostgreSQL sync.
+                      Production application data uses Supabase PostgreSQL. SQLite is limited to local development and tests.
                     </p>
                   </div>
                 </div>
@@ -663,160 +747,29 @@ export default function DashboardPage() {
 
           {/* TAB 5: SALES & ORDERS */}
           {activeTab === 'sales' && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <ShoppingCart className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-                  Sales Orders &amp; Distribution Ledger (§3.6)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Transactional order headers, line item auto-pricing, and receipts
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Orders Logged</div>
-                  <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">124 Transactions</div>
-                  <div className="text-[11px] text-slate-500 mt-1">Stored in SALES header table</div>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Total Collections</div>
-                  <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">$665,326.58</div>
-                  <div className="text-[11px] text-slate-500 mt-1">Logged in PAYMENT registry</div>
-                </div>
-
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs">
-                  <div className="text-xs font-semibold uppercase text-slate-400 mb-1">Distribution Scope</div>
-                  <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">7 Rights</div>
-                  <div className="text-[11px] text-slate-500 mt-1">sales.*, detail.*, payment.*</div>
-                </div>
-              </div>
+            <div className="animate-in fade-in">
+              <SalesManagement role={activeRole} user={currentUser} view={salesView} onViewChange={setSalesView} />
             </div>
           )}
 
           {/* TAB 6: HUMAN RESOURCES */}
           {activeTab === 'hr' && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Briefcase className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  Human Resources &amp; RA 10173 Privacy Gating (§3.5)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Personnel records (EMPLOYEE), job titles (JOB), and career progression (JOBHISTORY)
-                </p>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <div className="flex items-start gap-3 p-4 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs">
-                  <ShieldCheck className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <h3 className="font-bold text-blue-950 dark:text-blue-200 text-sm mb-1">
-                      Data Privacy Act of 2012 (RA 10173) Salary Protection
-                    </h3>
-                    <p className="text-blue-800 dark:text-blue-300 leading-relaxed">
-                      Salary figures and confidential compensation histories are strictly gated behind authorized HR permissions. Standard staff members cannot view compensation columns on employee records.
-                    </p>
-                  </div>
-                </div>
-              </div>
+            <div className="animate-in fade-in">
+              <HumanResourcesManagement role={activeRole} user={currentUser} />
             </div>
           )}
 
           {/* TAB 7: REPORTS */}
           {activeTab === 'reports' && (
-            <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <TrendingUp className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  Executive Business Intelligence &amp; Reporting Suite (§3.7)
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Seven standard executive management reports with print and PDF exports
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {[
-                  { name: '1. Master Product List', desc: 'Alphabetical SKU inventory with current pricing' },
-                  { name: '2. Active Personnel Directory', desc: 'Current staff profiles and assigned departments' },
-                  { name: '3. Complete Staff Registry', desc: 'All active and soft-deleted employee records' },
-                  { name: '4. Top Revenue Clients', desc: 'Clients ranked by cumulative order values' },
-                  { name: '5. Best Selling Products', desc: 'Volume and gross margin ranking by SKU' },
-                  { name: '6. Sales Activity Breakdown', desc: 'Transactions grouped by date and status' },
-                  { name: '7. Career Timelines', desc: 'Staff job promotion and department movement' },
-                ].map((rep) => (
-                  <div
-                    key={rep.name}
-                    className="p-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs"
-                  >
-                    <div className="flex items-center gap-2 font-bold text-xs text-slate-900 dark:text-slate-100 mb-1">
-                      <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                      <span>{rep.name}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {rep.desc}
-                    </p>
-                  </div>
-                ))}
-              </div>
+            <div className="animate-in fade-in">
+              <ReportsManagement role={activeRole} user={currentUser} />
             </div>
           )}
 
           {/* TAB 8: SYSTEM ARCHITECTURE */}
-          {activeTab === 'system' && (
+          {activeTab === 'system' && currentUser?.role === 'Superadmin' && (
             <div className="space-y-5 animate-in fade-in">
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Database className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  Hope Relational Core &amp; Dual-Engine Architecture
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  PostgreSQL Supabase Cloud + Local Relational SQLite persistence
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Core Schema (10 Relational Tables)
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2 text-xs font-mono text-slate-700 dark:text-slate-300">
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">app_user</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">role</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">module</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">rights</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">user_permission</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">CUSTOMER</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PRODUCT</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PRICEHIST</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">SALES</span>
-                    <span className="p-2 bg-slate-50 dark:bg-slate-800 rounded">PAYMENT</span>
-                  </div>
-                </div>
-
-                <div className="p-5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
-                    Verification Status
-                  </h3>
-                  <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>928 baseline records verified against HopeDB audit baseline</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>All 9 foreign key constraints active and rejecting orphaned INSERTs</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                      <span>Append-only triggers recording changes with timestamp &amp; user audit</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <AuditLogViewer />
             </div>
           )}
         </main>

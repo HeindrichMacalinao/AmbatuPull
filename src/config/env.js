@@ -46,8 +46,8 @@ function loadEnv(source = process.env) {
   const rawDbPortKey = source.DB_PORT ? 'DB_PORT' : (source.PGPORT ? 'PGPORT' : undefined);
   const dbPort = rawDbPortKey ? toPort(rawDbPortKey) : (isPostgres ? 5432 : undefined);
 
-  if (source.SESSION_SECRET && source.SESSION_SECRET.length < 16) {
-    errors.push('SESSION_SECRET must be at least 16 characters');
+  if (source.SESSION_SECRET && source.SESSION_SECRET.length < 32) {
+    errors.push('SESSION_SECRET must be at least 32 characters');
   }
 
   if (source.APP_URL) {

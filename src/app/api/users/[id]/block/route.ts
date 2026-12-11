@@ -22,9 +22,10 @@ export async function POST(
     });
   } catch (err: any) {
     console.error('[API POST /api/users/:id/block] error:', err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
     return NextResponse.json(
-      { error: err.message || 'Block/Unblock operation failed' },
-      { status: err.status || 500 }
+      { error: status < 500 ? err.message : 'Block/Unblock operation failed' },
+      { status }
     );
   }
 }

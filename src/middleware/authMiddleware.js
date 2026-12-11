@@ -15,10 +15,19 @@ async function authenticate(req, res, next) {
 
     // 2. Direct test/dev headers for ease of contract & automated testing
     if (req.headers['x-user-role'] || req.headers['x-requester-role']) {
+      let rights = [];
+      if (req.headers['x-user-rights']) {
+        try {
+          rights = JSON.parse(req.headers['x-user-rights']);
+        } catch {
+          rights = req.headers['x-user-rights'].split(',').map((s) => s.trim());
+        }
+      }
       req.user = {
         userId: Number(req.headers['x-user-id']) || 0,
         email: req.headers['x-user-email'] || 'test@hope.com',
         role: req.headers['x-user-role'] || req.headers['x-requester-role'],
+        rights,
         status: 'Active',
         isBlocked: false,
       };
@@ -77,6 +86,17 @@ async function authenticate(req, res, next) {
       return res.status(403).json({ error: 'Account is not active' });
     }
 
+    let userRights = [];
+    try {
+      const permRes = await pool.query(
+        "SELECT rightCode FROM user_permission WHERE userId = $1 AND status = 'Active'",
+        [user.userId ?? user.userid]
+      );
+      userRights = permRes.rows.map((r) => r.rightCode ?? r.rightcode);
+    } catch {
+      userRights = [];
+    }
+
     req.user = {
       userId: user.userId ?? user.userid,
       firstName: user.firstName ?? user.firstname,
@@ -85,6 +105,7 @@ async function authenticate(req, res, next) {
       role: user.role,
       status: user.status,
       isBlocked: false,
+      rights: userRights,
     };
 
     next();
@@ -272,6 +293,68 @@ async function requireProductAccess(req, res, next) {
   }
 }
 
+/**
+ * Human Resources Module Access Middleware (§4.2 & S3-DEV-01).
+ * Superadmin and Admin have access.
+ * Standard User must have at least one active HR right (emp.*, job.*, dept.*, jobhistory.*, hr.*).
+ */
+async function requireHrAccess(req, res, next) {
+  if (!req.user || !req.user.role) {
+    return res.status(401).json({ error: 'Unauthorized: authentication required' });
+  }
+
+  if (req.user.role === 'Superadmin' || req.user.role === 'Admin') {
+    return next();
+  }
+
+  if (req.user.rights && Array.isArray(req.user.rights)) {
+    const hasRight = req.user.rights.some(
+      (r) =>
+        typeof r === 'string' &&
+        (r.startsWith('emp.') ||
+          r.startsWith('job.') ||
+          r.startsWith('dept.') ||
+          r.startsWith('jobhistory.') ||
+          r.startsWith('hr.') ||
+          r === 'hr' ||
+          r === '*')
+    );
+    if (hasRight) {
+      return next();
+    }
+  }
+
+  try {
+    const pool = dbPool.getPool();
+    const userId = req.user.userId ?? req.user.userid;
+    const { rows } = await pool.query(
+      `SELECT 1 FROM user_permission
+       WHERE userId = $1
+         AND status = 'Active'
+         AND (
+           rightCode LIKE 'emp.%'
+           OR rightCode LIKE 'job.%'
+           OR rightCode LIKE 'dept.%'
+           OR rightCode LIKE 'jobhistory.%'
+           OR rightCode LIKE 'hr.%'
+           OR rightCode = 'hr'
+         )
+       LIMIT 1`,
+      [userId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(403).json({
+        error: 'Forbidden: Human Resources module access required',
+      });
+    }
+
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   authenticate,
   requireAdminOrSuperadmin,
@@ -279,4 +362,5 @@ module.exports = {
   requireRight,
   requireCustomerAccess,
   requireProductAccess,
+  requireHrAccess,
 };

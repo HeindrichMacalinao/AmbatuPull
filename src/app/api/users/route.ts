@@ -52,7 +52,7 @@ export async function GET(request: Request) {
   } catch (err: any) {
     console.error('[API GET /api/users] error:', err);
     return NextResponse.json(
-      { error: err.message || 'Failed to retrieve user accounts' },
+      { error: 'Failed to retrieve user accounts' },
       { status: 500 }
     );
   }
@@ -104,9 +104,10 @@ export async function POST(request: Request) {
       );
     }
     console.error('[API POST /api/users] error:', err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
     return NextResponse.json(
-      { error: err.message || 'Failed to create user' },
-      { status: err.status || 500 }
+      { error: status < 500 ? err.message : 'Failed to create user' },
+      { status }
     );
   }
 }

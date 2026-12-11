@@ -6,9 +6,10 @@ import { sendEmail } from '@/lib/email';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
-  const targetEmail = searchParams.get('to');
+export async function GET() {
+  if (process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
 
   const rawKey = process.env.RESEND_API_KEY;
   const cleanKey = rawKey ? rawKey.trim().replace(/^["']|["']$/g, '') : null;
@@ -23,7 +24,6 @@ export async function GET(request: Request) {
     activeProviderPreference: process.env.EMAIL_PROVIDER || 'auto (smtp preferred if configured, else resend)',
     resend: {
       keyConfigured: Boolean(cleanKey),
-      keyPrefix: cleanKey ? cleanKey.substring(0, 6) + '...' : null,
       emailFrom: emailFrom,
       sandboxNote: 'Resend free sandbox (onboarding@resend.dev) only delivers to the Resend account owner email.',
     },
@@ -39,26 +39,36 @@ export async function GET(request: Request) {
     },
   };
 
-  if (!targetEmail) {
-    return NextResponse.json({
-      message: 'Email diagnostics status. Pass ?to=your-email@example.com in URL to trigger a live test email.',
-      diagnostics,
-    });
+  return NextResponse.json({
+    message: 'Email diagnostics status. Send a POST request with { "to": "your-email@example.com" } to trigger a live test email.',
+    diagnostics,
+  });
+}
+
+export async function POST(request: Request) {
+  if (process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const targetEmail = typeof body?.to === 'string' ? body.to.trim() : '';
+
+  if (!targetEmail || !targetEmail.includes('@')) {
+    return NextResponse.json({ error: 'A valid recipient email ("to") is required' }, { status: 400 });
   }
 
   const result = await sendEmail({
-    to: targetEmail.trim(),
+    to: targetEmail,
     subject: 'Hope ERP — Live Email Delivery Test',
     html: `
       <h2>Live Email Delivery Test Successful!</h2>
-      <p>This email confirms that your Resend API integration on Vercel is working correctly.</p>
+      <p>This email confirms that your email integration is working correctly.</p>
       <p>Sent at: ${new Date().toISOString()}</p>
     `,
-    text: 'Live Email Delivery Test Successful! Your email integration on Vercel is working.',
+    text: 'Live Email Delivery Test Successful! Your email integration is working.',
   });
 
   return NextResponse.json({
-    diagnostics,
     testRecipient: targetEmail,
     deliveryResult: result,
   });
