@@ -39,6 +39,8 @@ export default function UsersPage() {
 
   // Add User Modal State
   const [showAddModal, setShowAddModal] = useState(false);
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [addUserError, setAddUserError] = useState<string | null>(null);
   const [newFirstName, setNewFirstName] = useState('');
   const [newLastName, setNewLastName] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -201,6 +203,8 @@ export default function UsersPage() {
   // Create New User
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAddUserError(null);
+    setCreatingUser(true);
     try {
       const res = await fetch('/api/users', {
         method: 'POST',
@@ -227,9 +231,13 @@ export default function UsersPage() {
       setNewPassword('');
       setNewRole('User');
       setNewEmpNo('');
-      fetchUsers();
+      await fetchUsers();
     } catch (err: any) {
-      setNotification({ type: 'error', message: err.message });
+      const msg = err?.message || 'User creation failed';
+      setAddUserError(msg);
+      setNotification({ type: 'error', message: msg });
+    } finally {
+      setCreatingUser(false);
     }
   };
 
@@ -270,24 +278,6 @@ export default function UsersPage() {
         </div>
 
         <div className="flex items-center gap-2.5">
-          {provider && (
-            <span
-              className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border ${
-                provider === 'supabase'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                  : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-              }`}
-              title={
-                provider === 'supabase'
-                  ? 'Live connected to Supabase Cloud PostgreSQL'
-                  : 'Running on local SQLite. Configure Supabase keys in Vercel to sync across all lambdas.'
-              }
-            >
-              <Database className="w-3.5 h-3.5" />
-              <span>{provider === 'supabase' ? 'Supabase Live' : 'SQLite Local'}</span>
-            </span>
-          )}
-
           <button
             type="button"
             onClick={fetchUsers}
@@ -576,6 +566,12 @@ export default function UsersPage() {
             </div>
 
             <form onSubmit={handleCreateUser} className="space-y-3.5 pt-4">
+              {addUserError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{addUserError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">First Name</label>
