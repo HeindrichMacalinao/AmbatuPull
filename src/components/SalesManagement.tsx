@@ -193,6 +193,7 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [newSaleOpen, setNewSaleOpen] = useState(false);
+  const [editingSale, setEditingSale] = useState<SalesRecord | null>(null);
   const [detailsSale, setDetailsSale] = useState<SalesRecord | null>(null);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
@@ -462,7 +463,21 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
     }
   }, [role, user]);
 
+  const openEditSale = (sale: SalesRecord) => {
+    if (!canEditSale) return;
+    setEditingSale(sale);
+    setSalesDate(String(sale.salesDate).slice(0, 10));
+    setCustNo(sale.custNo);
+    setEmpNo(sale.empNo);
+    setTransactionNumber(sale.transNo);
+    setTransactionNumberLoading(false);
+    setFormErrors({});
+    setNewSaleOpen(true);
+    void loadLookups();
+  };
+
   const openNewSale = () => {
+    setEditingSale(null);
     setSalesDate(new Date().toISOString().slice(0, 10));
     setCustNo("");
     setEmpNo("");
@@ -504,8 +519,9 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
 
     setSubmitting(true);
     try {
-      const response = await fetch("/api/sales", {
-        method: "POST",
+      const url = editingSale ? `/api/sales/${encodeURIComponent(editingSale.transNo)}` : "/api/sales";
+      const response = await fetch(url, {
+        method: editingSale ? "PATCH" : "POST",
         headers: {
           "Content-Type": "application/json",
           ...requestHeaders(role, user),
@@ -519,10 +535,10 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
       setSalesDate(new Date().toISOString().slice(0, 10));
       setCustNo("");
       setEmpNo("");
-      showToast("success", data.message || "Sale created successfully.");
+      showToast("success", data.message || (editingSale ? "Sale updated successfully." : "Sale created successfully."));
       await loadSales();
     } catch (caught: unknown) {
-      const message = caught instanceof Error ? caught.message : "Failed to create sale";
+      const message = caught instanceof Error ? caught.message : (editingSale ? "Failed to update sale" : "Failed to create sale");
       setFormErrors({ server: message });
       showToast("error", message);
     } finally {
@@ -740,6 +756,16 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                               Details
                             </button>
                           )}
+                          {canEditSale && sale.status !== "Inactive" && (
+                            <button
+                              type="button"
+                              onClick={() => openEditSale(sale)}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:text-slate-200 dark:hover:bg-slate-800"
+                              aria-label={`Edit sale ${sale.transNo}`}
+                            >
+                              Edit
+                            </button>
+                          )}
                           {canDeleteSale && sale.status !== "Inactive" && (
                             <button
                               type="button"
@@ -773,7 +799,7 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
       </div>
 
       {newSaleOpen && (
-        <Modal title="New Sale" onClose={closeNewSale}>
+        <Modal title={editingSale ? `Edit Sale ${editingSale.transNo}` : "New Sale"} onClose={closeNewSale}>
           <form onSubmit={submitNewSale}>
             <div className="space-y-4 px-5 py-5">
               {formErrors.server && (
@@ -785,8 +811,8 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                 <label htmlFor="transNo" className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-200">
                   Transaction Number
                 </label>
-                <input id="transNo" value={transactionNumberLoading ? "Reserving..." : transactionNumber || "Unavailable"} readOnly disabled className={inputClass()} />
-                <p className="mt-1 text-xs text-slate-500">Transaction number reserved when this form opens.</p>
+                <input id="transNo" value={editingSale ? editingSale.transNo : transactionNumberLoading ? "Reserving..." : transactionNumber || "Unavailable"} readOnly disabled className={inputClass()} />
+                <p className="mt-1 text-xs text-slate-500">{editingSale ? "Changing the sales date reprices the line items." : "Transaction number reserved when this form opens."}</p>
               </div>
               <div>
                 <label htmlFor="salesDate" className="mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -801,6 +827,9 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                 </label>
                 <select id="custNo" value={custNo} onChange={(event) => setCustNo(event.target.value)} disabled={submitting || lookupsLoading} className={inputClass(formErrors.custNo)}>
                   <option value="">Select customer</option>
+                  {editingSale && !customers.some((customer) => customer.custNo === editingSale.custNo) && (
+                    <option value={editingSale.custNo}>{editingSale.custName || editingSale.custNo} ({editingSale.custNo})</option>
+                  )}
                   {customers.map((customer) => (
                     <option key={customer.custNo} value={customer.custNo}>
                       {customer.custName} ({customer.custNo})
@@ -815,6 +844,9 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                 </label>
                 <select id="empNo" value={empNo} onChange={(event) => setEmpNo(event.target.value)} disabled={submitting || lookupsLoading} className={inputClass(formErrors.empNo)}>
                   <option value="">Select employee</option>
+                  {editingSale && !employees.some((employee) => employee.empNo === editingSale.empNo) && (
+                    <option value={editingSale.empNo}>{editingSale.employeeName || editingSale.empNo} ({editingSale.empNo})</option>
+                  )}
                   {employees.map((employee) => (
                     <option key={employee.empNo} value={employee.empNo}>
                       {[employee.firstName, employee.lastName].filter(Boolean).join(" ")} ({employee.empNo})
@@ -831,7 +863,7 @@ export default function SalesManagement({ role, user, view = "orders", onViewCha
                 Cancel
               </button>
               <button type="submit" disabled={submitting || lookupsLoading || transactionNumberLoading || !transactionNumber} className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
-                {submitting ? "Creating..." : "Create Sale"}
+                {editingSale ? (submitting ? "Saving..." : "Save Changes") : submitting ? "Creating..." : "Create Sale"}
               </button>
             </div>
           </form>
