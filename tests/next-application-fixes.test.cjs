@@ -27,6 +27,15 @@ test('dashboard uses the server session and does not expose role simulation to u
   assert.match(usersPage, /Checking administrator access/);
 });
 
+test('production data access fails closed without PostgreSQL instead of falling back to SQLite', () => {
+  const dataAccess = read('src/lib/erp-db.ts');
+  const dashboard = read('src/app/dashboard/page.tsx');
+  assert.match(dataAccess, /if \(process\.env\.NODE_ENV === 'production'\) \{\s*throw Object\.assign\([\s\S]*?SQLite is disabled for production; application data must use PostgreSQL\.[\s\S]*?status: 503/);
+  assert.match(dataAccess, /Production requires Supabase PostgreSQL; SQLite is available only in local development and tests\./);
+  assert.match(dashboard, /Production application data uses Supabase PostgreSQL/);
+  assert.doesNotMatch(dashboard, /Hope Unified SQLite Engine|automatic Supabase Cloud PostgreSQL sync|Dual-Mode Supabase Cloud Sync/);
+});
+
 test('sales overview opens receipts and reserves its transaction number before submit', () => {
   const dashboard = read('src/app/dashboard/page.tsx');
   const sales = read('src/components/SalesManagement.tsx');

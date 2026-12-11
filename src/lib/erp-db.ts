@@ -147,7 +147,10 @@ function throwSqliteTriggerConflict(error: unknown): never {
 
 export function getSqliteDb(): DatabaseSync {
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('SQLite is disabled for production; application data must use PostgreSQL.');
+    throw Object.assign(
+      new Error('SQLite is disabled for production; application data must use PostgreSQL.'),
+      { status: 503 }
+    );
   }
   if (!sqliteDbInstance) {
     const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);

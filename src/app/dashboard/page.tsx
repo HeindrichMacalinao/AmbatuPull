@@ -249,7 +249,7 @@ export default function DashboardPage() {
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Hope, Inc. Unified Relational Engine &bull; Dual-Mode Supabase Cloud Sync
+              Hope, Inc. Operations Platform &bull; PostgreSQL Production Database
             </p>
           </div>
         </div>
@@ -582,10 +582,12 @@ export default function DashboardPage() {
                     </h3>
                     <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
                       <Database className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      <span className="truncate">{metrics?.activeProvider || 'Hope Unified SQLite Engine'}</span>
+                      <span className="truncate">
+                        {loadingMetrics ? 'Checking PostgreSQL…' : metrics?.activeProvider || 'PostgreSQL unavailable'}
+                      </span>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      10 relational tables, 9 foreign key constraints, and automatic Supabase Cloud PostgreSQL sync.
+                      Production application data uses Supabase PostgreSQL. SQLite is limited to local development and tests.
                     </p>
                   </div>
                 </div>
