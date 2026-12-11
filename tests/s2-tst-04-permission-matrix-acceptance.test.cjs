@@ -121,7 +121,8 @@ test('TC-PERM-UI: customer, product, and price controls are guarded by rights', 
   }
   assert.match(customerSource, /canDelete/);
   assert.match(priceSource, /canUpdatePrice/);
-  assert.match(priceSource, /canDelete/);
+  assert.doesNotMatch(priceSource, /canDelete/);
+  assert.doesNotMatch(priceSource, /onClick=\{\(\) => setDeleteRecord\(price\)\}/);
   assert.match(priceSource, /Price', 'History/);
   assert.match(priceSource, /Update Price/);
   assert.doesNotMatch(priceSource, /onClick=\{\(\) => openForm\('edit', price\)\}/);

@@ -10,7 +10,7 @@ This document tracks the delivered ERP module baseline and current engineering v
 | Customers, products, prices, HR, sales, payments, and reports | Feature implementations are present; CRUD and cross-module lifecycle behavior require ongoing regression testing. |
 | Authentication and RBAC | Session-cookie authentication exists. API authorization and role-specific access are being hardened; UI role labels are not an authorization boundary. |
 | Database migrations | Supabase and SQLite migrations are maintained separately. Apply and verify new migrations against a staging database before production. |
-| Roadmap phase | Core module delivery; defect remediation and data-integrity validation. |
+| Roadmap phase | Sprint 4 acceptance testing; verify the delivered Sprint 1–4 modules and PostgreSQL data paths. |
 
 ---
 
