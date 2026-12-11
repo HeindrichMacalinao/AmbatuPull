@@ -354,10 +354,10 @@ export default function EmployeeManagement({
               <th className="px-4 py-3">FIRST NAME</th>
               <th className="px-4 py-3">GENDER</th>
               <th className="whitespace-nowrap px-4 py-3">BIRTH DATE</th>
-              <th className="whitespace-nowrap px-4 py-3">HIRE DATE</th>
-              <th className="whitespace-nowrap px-4 py-3">SEP DATE</th>
               {isAdmin && (
                 <>
+                  <th className="whitespace-nowrap px-4 py-3">HIRE DATE</th>
+                  <th className="whitespace-nowrap px-4 py-3">SEP DATE</th>
                   <th className="px-4 py-3">STATUS</th>
                   <th className="px-4 py-3">STAMP</th>
                 </>
@@ -367,7 +367,7 @@ export default function EmployeeManagement({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {loading ? (
               <tr>
-                <td colSpan={isAdmin ? 9 : 7} className="px-4 py-5">
+                <td colSpan={isAdmin ? 9 : 5} className="px-4 py-5">
                   <div className="space-y-3">
                     {[0, 1, 2].map((row) => (
                       <div key={row} className="grid grid-cols-6 gap-4">
@@ -381,7 +381,7 @@ export default function EmployeeManagement({
               </tr>
             ) : employees.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? 9 : 7} className="px-4 py-10 text-center text-slate-500">
+                <td colSpan={isAdmin ? 9 : 5} className="px-4 py-10 text-center text-slate-500">
                   {error
                     ? 'Employees unavailable.'
                     : search.trim()
@@ -423,10 +423,10 @@ export default function EmployeeManagement({
                     </td>
                     <td className="px-4 py-3">{employee.gender || '—'}</td>
                     <td className="whitespace-nowrap px-4 py-3">{formatDate(employee.birthDate)}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{formatDate(employee.hireDate)}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{formatDate(employee.sepDate)}</td>
                     {isAdmin && (
                       <>
+                        <td className="whitespace-nowrap px-4 py-3">{formatDate(employee.hireDate)}</td>
+                        <td className="whitespace-nowrap px-4 py-3">{formatDate(employee.sepDate)}</td>
                         <td className="px-4 py-3">
                           <span
                             className={`inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold ${

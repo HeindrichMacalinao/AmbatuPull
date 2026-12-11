@@ -405,23 +405,38 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => { setSalesView('orders'); setActiveTab('sales'); }}
-                  className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
-                    <span>Sales Orders</span>
-                    <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition" />
+                {activeRole === 'User' ? (
+                  <div className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs">
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
+                      <span>Sales Orders</span>
+                      <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
+                    </div>
+                    <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Orders logged in SALES</span>
+                    </div>
                   </div>
-                  <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
-                    {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
-                  </div>
-                  <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-                    <span>Orders logged in SALES</span>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 transition" />
-                  </div>
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => { setSalesView('orders'); setActiveTab('sales'); }}
+                    className="w-full text-left bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs hover:border-sky-300 dark:hover:border-sky-700 transition cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase tracking-wider mb-2">
+                      <span>Sales Orders</span>
+                      <ShoppingCart className="w-4 h-4 text-sky-600 dark:text-sky-400 group-hover:translate-x-0.5 transition" />
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {loadingMetrics ? '...' : metrics?.salesCount ?? 0}
+                    </div>
+                    <div className="flex items-center justify-between mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>Orders logged in SALES</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 transition" />
+                    </div>
+                  </button>
+                )}
 
                 {(activeRole === 'Admin' || activeRole === 'Superadmin') && <button
                   type="button"
