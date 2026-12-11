@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { getUsers, createUser, isSupabaseConfigured, isPostgresConfigured } from '@/lib/erp-db';
+import { getAuthenticatedUser } from '@/lib/server-auth';
 import type { RoleName } from '@/types/erp';
 
 export const dynamic = 'force-dynamic';
@@ -81,6 +82,21 @@ export async function POST(request: Request) {
     }
 
     const assignedRole: RoleName = role || 'User';
+
+    if (!['User', 'Admin', 'Superadmin'].includes(assignedRole)) {
+      return NextResponse.json({ error: 'Invalid role specified' }, { status: 400 });
+    }
+
+    // Only a Superadmin may create accounts with elevated roles
+    if (assignedRole !== 'User') {
+      const requester = await getAuthenticatedUser(request);
+      if (requester?.role !== 'Superadmin') {
+        return NextResponse.json(
+          { error: 'Forbidden: only a Superadmin can assign Admin or Superadmin roles' },
+          { status: 403 }
+        );
+      }
+    }
 
     const newUser = await createUser({
       firstName,
