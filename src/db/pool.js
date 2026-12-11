@@ -17,7 +17,13 @@ function createPool(dbConfig = {}) {
   const connectionString =
     dbConfig.connectionString || process.env.DATABASE_URL || process.env.POSTGRES_URL;
   const connectionOptions = connectionString
-    ? { connectionString }
+    ? {
+        connectionString,
+        ssl:
+          connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
+            ? false
+            : { rejectUnauthorized: false },
+      }
     : {
         host: dbConfig.host || process.env.DB_HOST || process.env.PGHOST || 'localhost',
         port: Number(dbConfig.port || process.env.DB_PORT || process.env.PGPORT || 5432),

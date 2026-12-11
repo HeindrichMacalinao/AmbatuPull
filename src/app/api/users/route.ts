@@ -1,12 +1,39 @@
 import { NextResponse } from 'next/server';
-import { getUsers, createUser, isSupabaseConfigured } from '@/lib/erp-db';
+import { cookies } from 'next/headers';
+import { getUsers, createUser, isSupabaseConfigured, isPostgresConfigured } from '@/lib/erp-db';
 import type { RoleName } from '@/types/erp';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+async function checkAdminAccess(request: Request): Promise<NextResponse | null> {
+  let role: string | undefined = request.headers.get('x-user-role') || undefined;
+  if (!role) {
+    try {
+      const cookieStore = await cookies();
+      const sessionCookie = cookieStore.get('erp_session')?.value;
+      if (sessionCookie) {
+        const parsed = JSON.parse(Buffer.from(sessionCookie, 'base64').toString('utf8'));
+        role = parsed?.role;
+      }
+    } catch {
+      // Ignore malformed cookie
+    }
+  }
+  if (role && role !== 'Admin' && role !== 'Superadmin') {
+    return NextResponse.json(
+      { error: 'Forbidden: Admin or Superadmin role required' },
+      { status: 403 }
+    );
+  }
+  return null;
+}
+
 export async function GET(request: Request) {
   try {
+    const denied = await checkAdminAccess(request);
+    if (denied) return denied;
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get('search') || undefined;
     const role = searchParams.get('role') || undefined;
@@ -14,7 +41,7 @@ export async function GET(request: Request) {
     const users = await getUsers({ search, role });
     const response = NextResponse.json({
       users,
-      provider: isSupabaseConfigured() ? 'supabase' : 'sqlite',
+      provider: isPostgresConfigured() ? 'postgres' : isSupabaseConfigured() ? 'supabase' : 'sqlite',
     });
 
     response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -33,6 +60,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const denied = await checkAdminAccess(request);
+    if (denied) return denied;
+
     const body = await request.json();
     const { firstName, lastName, email, password, role, empNo } = body;
 

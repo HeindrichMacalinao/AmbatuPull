@@ -5,14 +5,53 @@ import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
+import { Pool } from 'pg';
 import { DatabaseSync } from 'node:sqlite';
 import { getAdminClient } from '@/lib/supabase/admin';
 import { sendPasswordResetEmail, EmailDeliveryError } from '@/lib/email';
 import type { AppUser, RoleName } from '@/types/erp';
 
 // ------------------------------------------------------------------------------
-// 1. Supabase Availability Helper
+// 1. PostgreSQL & Supabase Availability Helpers
 // ------------------------------------------------------------------------------
+let pgPoolInstance: Pool | null = null;
+
+export function isPostgresConfigured(): boolean {
+  const rawUrl = process.env.DATABASE_URL?.trim().replace(/^["']|["']$/g, '') || '';
+  if (rawUrl && !rawUrl.includes('[YOUR-PASSWORD]') && !rawUrl.includes('[YOUR-PROJECT-REF]')) {
+    return true;
+  }
+  const pgHost = process.env.PGHOST || process.env.DB_HOST;
+  return Boolean(pgHost && pgHost.trim() !== '');
+}
+
+export function getPgPool(): Pool {
+  if (!pgPoolInstance) {
+    const connectionString = process.env.DATABASE_URL?.trim().replace(/^["']|["']$/g, '');
+    pgPoolInstance = connectionString
+      ? new Pool({
+          connectionString,
+          ssl: connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
+            ? false
+            : { rejectUnauthorized: false },
+          max: 10,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 5000,
+        })
+      : new Pool({
+          host: process.env.DB_HOST || process.env.PGHOST || 'localhost',
+          port: Number(process.env.DB_PORT || process.env.PGPORT || 5432),
+          user: process.env.DB_USER || process.env.PGUSER || 'erp_user',
+          password: process.env.DB_PASS || process.env.DB_PASSWORD || process.env.PGPASSWORD || '',
+          database: process.env.DB_NAME || process.env.PGDATABASE || 'erp_db',
+          max: 10,
+          idleTimeoutMillis: 30000,
+          connectionTimeoutMillis: 5000,
+        });
+  }
+  return pgPoolInstance;
+}
+
 export function isSupabaseConfigured(): boolean {
   const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
   const url = rawUrl ? rawUrl.trim().replace(/^["']|["']$/g, '') : '';
@@ -502,6 +541,46 @@ export async function getUsers(filter?: { search?: string; role?: string }): Pro
   const search = filter?.search?.trim().toLowerCase();
   const role = filter?.role;
 
+  // 0. Try direct PostgreSQL if configured
+  if (isPostgresConfigured()) {
+    try {
+      const pool = getPgPool();
+      const params: any[] = [];
+      let sql = `SELECT "userId", "firstName", "lastName", email, role, "isBlocked", "empNo", status, stamp, "createdAt" FROM app_user WHERE status != 'Inactive'`;
+      if (role && role !== 'all') {
+        params.push(role);
+        sql += ` AND role = $${params.length}`;
+      }
+      sql += ` ORDER BY "userId" DESC`;
+      const { rows } = await pool.query(sql, params);
+      let list: AppUser[] = rows.map((d: any) => ({
+        userId: Number(d.userId ?? d.userid),
+        firstName: d.firstName ?? d.firstname,
+        lastName: d.lastName ?? d.lastname,
+        email: d.email,
+        role: d.role as RoleName,
+        isBlocked: Boolean(d.isBlocked ?? d.isblocked),
+        empNo: d.empNo ?? d.empno ?? undefined,
+        status: d.status,
+        stamp: d.stamp,
+        createdAt: d.createdAt ?? d.createdat ?? undefined,
+      }));
+      if (search) {
+        list = list.filter(
+          (u) =>
+            u.firstName.toLowerCase().includes(search) ||
+            u.lastName.toLowerCase().includes(search) ||
+            u.email.toLowerCase().includes(search) ||
+            (u.empNo && u.empNo.toLowerCase().includes(search))
+        );
+      }
+      return list;
+    } catch (err: any) {
+      console.warn('[erp-db] PostgreSQL getUsers notice:', err?.message || err);
+    }
+  }
+
+  // 1. Try Supabase if configured (Primary)
   if (isSupabaseConfigured()) {
     const supabase = requireSupabaseClient();
     let query = supabase
@@ -606,6 +685,34 @@ export async function createUser(payload: {
   const saltRounds = 10;
   const passwordHash = await bcrypt.hash(password, saltRounds);
   const createdAt = new Date().toISOString();
+
+  // 0. Direct PostgreSQL Mode
+  if (isPostgresConfigured()) {
+    try {
+      const pool = getPgPool();
+      const { rows } = await pool.query(
+        `INSERT INTO app_user ("firstName", "lastName", email, "passwordHash", role, "isBlocked", "empNo", status, stamp, "createdAt")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING "userId", "firstName", "lastName", email, role, "isBlocked", "empNo", status, stamp, "createdAt"`,
+        [firstName.trim(), lastName.trim(), cleanEmail, passwordHash, role, false, empNo, 'Active', `CREATED ${actor}`, createdAt]
+      );
+      const d = rows[0];
+      return {
+        userId: Number(d.userId ?? d.userid),
+        firstName: d.firstName ?? d.firstname,
+        lastName: d.lastName ?? d.lastname,
+        email: d.email,
+        role: d.role as RoleName,
+        isBlocked: Boolean(d.isBlocked ?? d.isblocked),
+        empNo: d.empNo ?? d.empno ?? undefined,
+        status: d.status,
+        stamp: d.stamp,
+        createdAt: d.createdAt ?? d.createdat ?? createdAt,
+      };
+    } catch (err: any) {
+      console.warn('[erp-db] PostgreSQL createUser notice:', err?.message || err);
+    }
+  }
 
   // 1. Supabase Primary Mode
   if (isSupabaseConfigured()) {
