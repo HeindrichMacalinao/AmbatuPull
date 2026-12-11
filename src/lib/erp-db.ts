@@ -522,7 +522,7 @@ export async function getUsers(filter?: { search?: string; role?: string }): Pro
       empNo: row.empNo || undefined,
       status: row.status,
       stamp: row.stamp,
-      createdAt: row.createdAt || undefined,
+      createdAt: row.createdAt || row.created_at || undefined,
     }));
     if (search) {
       list = list.filter(
@@ -558,7 +558,7 @@ export async function getUsers(filter?: { search?: string; role?: string }): Pro
       empNo: r.empNo || undefined,
       status: r.status,
       stamp: r.stamp,
-      createdAt: r.createdAt || undefined,
+      createdAt: r.createdAt || r.created_at || undefined,
     }));
 
     if (search) {

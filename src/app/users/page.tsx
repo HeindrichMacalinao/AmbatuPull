@@ -514,7 +514,7 @@ export default function UsersPage() {
                     </td>
 
                     <td className="py-3.5 px-4 whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">
-                      {formatRegistrationTime(u.createdAt)}
+                      {formatRegistrationTime(u.createdAt || u.stamp)}
                     </td>
 
                     <td className="py-3.5 px-4 text-right space-x-2">
