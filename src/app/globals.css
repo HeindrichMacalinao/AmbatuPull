@@ -306,3 +306,217 @@ table {
 .dark .price-history-modal td[class*="text-slate-500"] {
   color: var(--text-muted);
 }
+
+/* ==========================================================================
+   Dashboard UI refresh — PRESENTATION ONLY
+   Append this block to the END of src/app/globals.css.
+   No JSX/TSX, hooks, handlers, API calls, routes or permissions are touched.
+   Every rule is scoped to .erp-dashboard (or is a global scrollbar skin).
+   ========================================================================== */
+
+/* ---- Refined scrollbars ------------------------------------------------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  background-clip: content-box;
+  border: 3px solid transparent;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--brand-action);
+  background-clip: content-box;
+}
+
+/* ---- Card surfaces: soft elevation + inner highlight -------------------- */
+.erp-dashboard .rounded-xl.border {
+  box-shadow: 0 10px 30px rgb(var(--shadow-color) / 0.07);
+}
+
+.dark .erp-dashboard .rounded-xl.border {
+  box-shadow:
+    0 12px 34px rgb(var(--shadow-color) / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+
+/* ---- Page header card: accent rail + faint brand wash ------------------- */
+.erp-dashboard > div:first-child {
+  position: relative;
+  overflow: hidden;
+  background-image:
+    linear-gradient(120deg, rgb(var(--glow-color) / 0.1), transparent 38%),
+    linear-gradient(300deg, rgb(8 145 178 / 0.07), transparent 34%);
+}
+
+.erp-dashboard > div:first-child::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: linear-gradient(180deg, var(--brand-action), var(--brand-highlight));
+  content: "";
+}
+
+.erp-dashboard h1 {
+  letter-spacing: -0.02em;
+}
+
+/* ---- Primary buttons / links: gradient + glow --------------------------- */
+.erp-dashboard a.bg-blue-600,
+.erp-dashboard button.bg-blue-600 {
+  background-image: linear-gradient(135deg, var(--brand-action), var(--brand-primary));
+  box-shadow: 0 6px 18px rgb(var(--glow-color) / 0.28);
+}
+
+.erp-dashboard a.bg-blue-600:hover,
+.erp-dashboard button.bg-blue-600:hover:not(:disabled) {
+  box-shadow: 0 10px 26px rgb(var(--glow-color) / 0.4);
+}
+
+.erp-dashboard a.bg-blue-600:hover {
+  transform: translateY(-1px);
+}
+
+.erp-dashboard button.bg-blue-600:disabled {
+  box-shadow: none;
+}
+
+/* ---- Sidebar ------------------------------------------------------------ */
+.erp-dashboard aside > div:first-child {
+  background-image: linear-gradient(135deg, rgb(var(--glow-color) / 0.1), transparent 70%);
+}
+
+.erp-dashboard aside nav > div > div:first-child {
+  letter-spacing: 0.14em;
+}
+
+.erp-dashboard aside [role="tab"] {
+  border: 1px solid transparent;
+}
+
+.erp-dashboard aside [role="tab"]:not([aria-selected="true"]):hover {
+  border-color: var(--border);
+  transform: translateX(2px);
+}
+
+.erp-dashboard aside [role="tab"][aria-selected="true"] {
+  background-image: linear-gradient(135deg, var(--brand-action), var(--brand-primary));
+  border-color: rgb(255 255 255 / 0.14);
+}
+
+/* ---- KPI cards (the clickable .group cards in the overview) ------------- */
+.erp-dashboard main .group.cursor-pointer {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 180ms ease,
+    box-shadow 180ms ease,
+    border-color 180ms ease;
+}
+
+.erp-dashboard main .group.cursor-pointer::before {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--brand-action), var(--brand-highlight));
+  content: "";
+  opacity: 0.55;
+  transition: opacity 180ms ease;
+}
+
+.erp-dashboard main .group.cursor-pointer:hover {
+  transform: translateY(-3px);
+  box-shadow:
+    0 18px 40px rgb(var(--shadow-color) / 0.2),
+    0 0 0 1px rgb(var(--glow-color) / 0.28);
+}
+
+.erp-dashboard main .group.cursor-pointer:hover::before {
+  opacity: 1;
+}
+
+/* KPI icon chip */
+.erp-dashboard main .group.cursor-pointer > div:first-child svg {
+  box-sizing: border-box;
+  width: 2rem;
+  height: 2rem;
+  padding: 0.45rem;
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+/* KPI numbers */
+.erp-dashboard main .group.cursor-pointer .font-extrabold {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+}
+
+/* ---- Roadmap items ------------------------------------------------------ */
+.erp-dashboard main .space-y-3 > .p-3\.5.items-start {
+  transition:
+    transform 160ms ease,
+    box-shadow 160ms ease,
+    border-color 160ms ease;
+}
+
+.erp-dashboard main .space-y-3 > .p-3\.5.items-start:hover {
+  transform: translateX(3px);
+  box-shadow: 0 10px 26px rgb(16 185 129 / 0.12);
+}
+
+.erp-dashboard main .space-y-3 > .p-3\.5.items-start > .rounded-full {
+  flex-shrink: 0;
+  box-shadow: 0 0 0 4px rgb(16 185 129 / 0.16);
+}
+
+/* ---- Security safeguards rows ------------------------------------------- */
+.erp-dashboard main .space-y-2\.5 > .flex.items-center.gap-2:has(> svg) {
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.5rem;
+  transition: background-color 140ms ease;
+}
+
+.erp-dashboard main .space-y-2\.5 > .flex.items-center.gap-2:has(> svg):hover {
+  background-color: rgb(16 185 129 / 0.08);
+}
+
+/* ---- Tables: row hover -------------------------------------------------- */
+.erp-dashboard main tbody tr {
+  transition: background-color 120ms ease;
+}
+
+.erp-dashboard main tbody tr:hover {
+  background-color: rgb(var(--glow-color) / 0.05);
+}
+
+/* ---- Tab content entrance ----------------------------------------------- */
+@keyframes erp-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.erp-dashboard main > .animate-in,
+.erp-dashboard main > div > .animate-in {
+  animation: erp-rise-in 260ms ease both;
+}
+
+/* Existing prefers-reduced-motion rule above already neutralises all of the
+   transitions/animations in this block. */
