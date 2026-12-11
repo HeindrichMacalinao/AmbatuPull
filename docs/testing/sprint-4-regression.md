@@ -27,7 +27,7 @@ Run all discovered Node integration/unit tests:
 npm run test:regression
 ```
 
-Run the complete project test pipeline, including Python verifiers:
+The regression script uses Node's cross-platform glob support to run every `*.test.js` and `*.test.cjs` suite. Run the complete project test pipeline, including Python verifiers:
 
 ```powershell
 npm test
@@ -37,7 +37,6 @@ The live-server auth and smoke cases skip when `BASE_URL` is unset; those requir
 
 ## Results
 
-- `node --test --test-reporter=spec tests` — passed locally: 348 tests, 333 passed, 15 skipped (live-server cases), 0 failed.
-- `npm run test:regression` — same command as above; CI confirmation pending.
+- `npm run test:regression` — passed locally: 348 tests, 333 passed, 15 skipped (live-server cases), 0 failed.
 - `npm test` — not run locally; Python is unavailable in this Windows environment. CI confirmation pending.
 - Manual live-system regression — not run; no separate production-like environment was provisioned.

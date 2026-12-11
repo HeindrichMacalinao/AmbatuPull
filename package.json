@@ -24,7 +24,7 @@
     "test:permission-matrix": "node --test tests/permission-matrix.test.js",
     "test:smoke": "node --test tests/smoke.test.js",
     "test:reports-security": "node --test tests/reports-security.test.cjs",
-    "test:regression": "node --test --test-reporter=spec tests"
+    "test:regression": "node --test --test-reporter=spec \"tests/**/*.test.js\" \"tests/**/*.test.cjs\""
   },
   "keywords": [
     "sqlite",
