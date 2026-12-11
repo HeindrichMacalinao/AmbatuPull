@@ -67,6 +67,10 @@ test('PostgreSQL Part 2 migration widens legacy fields and restores the audit vi
   assert.match(migration, /ALTER TABLE public\.product ALTER COLUMN unit TYPE varchar\(20\)/);
   assert.match(migration, /DROP TRIGGER product_bu_check ON public\.product/);
   assert.match(migration, /CREATE VIEW public\.v_audit_log_viewer/);
+  assert.match(migration, /column_name IN \('id', 'audit_id'\)/);
+  assert.match(migration, /column_name IN \('timestamp', 'action_at', 'created_at'\)/);
+  assert.match(migration, /column_name IN \('actor', 'performedBy', 'performed_by', 'action_by'\)/);
+  assert.doesNotMatch(migration, /al\.id AS audit_id/);
   assert.match(migration, /GRANT SELECT ON public\.v_audit_log_viewer TO service_role/);
   assert.match(createProduct, /trimmedCode\.length > 5/);
 });
