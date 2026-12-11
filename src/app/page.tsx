@@ -17,9 +17,9 @@ import {
 
 export default function HomePage() {
   return (
-    <div className="landing-page py-12 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-16">
+    <div className="py-12 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-16">
       {/* Hero Section */}
-      <section className="landing-hero text-center max-w-3xl mx-auto pt-4 sm:pt-8">
+      <section className="text-center max-w-3xl mx-auto pt-4 sm:pt-8">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 mb-6 border border-blue-200 dark:border-blue-800">
           <Building className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
           <span>Sprint 1 Operations Suite &bull; Cloud &amp; Relational Persistence</span>
