@@ -8,7 +8,7 @@ export async function GET() {
   } catch (err: any) {
     console.error('[API GET /api/dashboard/metrics] error:', err);
     return NextResponse.json(
-      { error: err.message || 'Failed to fetch dashboard metrics' },
+      { error: 'Failed to fetch dashboard metrics' },
       { status: 500 }
     );
   }
