@@ -1,1 +1,6 @@
-declare module 'pg';
+declare module 'pg' {
+  export class Pool {
+    constructor(config?: any);
+    query(text: string, params?: any[]): Promise<{ rows: any[]; rowCount?: number | null }>;
+  }
+}
