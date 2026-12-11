@@ -37,9 +37,11 @@ export async function GET(request: Request) {
       tableNames,
     });
   } catch (err: any) {
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status >= 500) console.error('[API GET /api/admin/audit-log] error:', err);
     return NextResponse.json(
-      { error: err.message || 'Failed to retrieve audit logs' },
-      { status: err.status || 500 }
+      { error: status < 500 ? err.message : 'Failed to retrieve audit logs' },
+      { status }
     );
   }
 }
