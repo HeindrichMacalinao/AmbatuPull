@@ -23,6 +23,8 @@
     "test:user-management": "node --test tests/user-management.test.js",
     "test:permission-matrix": "node --test tests/permission-matrix.test.js",
     "test:smoke": "node --test tests/smoke.test.js",
+    "test:e2e-workflow": "node --test tests/e2e-workflow.test.js",
+    "test:reports": "node --test tests/reports.test.js",
     "test:reports-security": "node --test tests/reports-security.test.cjs",
     "test:regression": "node --test --test-reporter=spec \"tests/**/*.test.js\" \"tests/**/*.test.cjs\""
   },
