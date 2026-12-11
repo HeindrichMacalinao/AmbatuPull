@@ -690,12 +690,28 @@ export async function createUser(payload: {
   if (isPostgresConfigured()) {
     try {
       const pool = getPgPool();
-      const { rows } = await pool.query(
-        `INSERT INTO app_user ("firstName", "lastName", email, "passwordHash", role, "isBlocked", "empNo", status, stamp, "createdAt")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING "userId", "firstName", "lastName", email, role, "isBlocked", "empNo", status, stamp, "createdAt"`,
-        [firstName.trim(), lastName.trim(), cleanEmail, passwordHash, role, false, empNo, 'Active', `CREATED ${actor}`, createdAt]
-      );
+      let rows: any[];
+      try {
+        const res = await pool.query(
+          `INSERT INTO app_user ("firstName", "lastName", email, "passwordHash", role, "isBlocked", "empNo", status, stamp, "createdAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING "userId", "firstName", "lastName", email, role, "isBlocked", "empNo", status, stamp, "createdAt"`,
+          [firstName.trim(), lastName.trim(), cleanEmail, passwordHash, role, false, empNo, 'Active', `CREATED ${actor}`, createdAt]
+        );
+        rows = res.rows;
+      } catch (pgErr: any) {
+        if (pgErr?.code === '42703' || pgErr?.message?.includes('createdAt')) {
+          const fallbackRes = await pool.query(
+            `INSERT INTO app_user ("firstName", "lastName", email, "passwordHash", role, "isBlocked", "empNo", status, stamp)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             RETURNING "userId", "firstName", "lastName", email, role, "isBlocked", "empNo", status, stamp`,
+            [firstName.trim(), lastName.trim(), cleanEmail, passwordHash, role, false, empNo, 'Active', `CREATED ${actor}`]
+          );
+          rows = fallbackRes.rows;
+        } else {
+          throw pgErr;
+        }
+      }
       const d = rows[0];
       return {
         userId: Number(d.userId ?? d.userid),
@@ -710,6 +726,16 @@ export async function createUser(payload: {
         createdAt: d.createdAt ?? d.createdat ?? createdAt,
       };
     } catch (err: any) {
+      if (err?.code === '23505') {
+        const dupErr = new Error('Email already registered');
+        (dupErr as any).status = 409;
+        throw dupErr;
+      }
+      if (err?.code === '23503') {
+        const fkErr = new Error('Invalid Employee ID: employee does not exist');
+        (fkErr as any).status = 400;
+        throw fkErr;
+      }
       console.warn('[erp-db] PostgreSQL createUser notice:', err?.message || err);
     }
   }
