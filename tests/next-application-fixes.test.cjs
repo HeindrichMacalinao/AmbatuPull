@@ -36,6 +36,14 @@ test('production data access fails closed without PostgreSQL instead of falling 
   assert.doesNotMatch(dashboard, /Hope Unified SQLite Engine|automatic Supabase Cloud PostgreSQL sync|Dual-Mode Supabase Cloud Sync/);
 });
 
+test('audit filter options query Supabase in production instead of opening SQLite', () => {
+  const dataAccess = read('src/lib/erp-db.ts');
+  const filterOptions = dataAccess.slice(dataAccess.indexOf('export async function getAuditFilterOptions'));
+  assert.match(filterOptions, /if \(isSupabaseConfigured\(\)\)[\s\S]*?from\('v_audit_log_viewer'\)[\s\S]*?select\('module_table'\)[\s\S]*?new Set/);
+  assert.match(filterOptions, /Audit log filter options query failed/);
+  assert.match(filterOptions, /const db = getSqliteDb\(\)/);
+});
+
 test('sales overview opens receipts and reserves its transaction number before submit', () => {
   const dashboard = read('src/app/dashboard/page.tsx');
   const sales = read('src/components/SalesManagement.tsx');
