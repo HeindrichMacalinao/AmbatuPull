@@ -6,10 +6,10 @@ This document tracks the delivered ERP module baseline and current engineering v
 
 | Area | Current status |
 | :--- | :--- |
-| PostgreSQL / Supabase data paths | Implemented; the application still contains a SQLite compatibility path. |
+| PostgreSQL / Supabase data paths | Production application data uses Supabase PostgreSQL. SQLite is disabled in production and retained only for local development and tests. |
 | Customers, products, prices, HR, sales, payments, and reports | Feature implementations are present; CRUD and cross-module lifecycle behavior require ongoing regression testing. |
 | Authentication and RBAC | Session-cookie authentication exists. API authorization and role-specific access are being hardened; UI role labels are not an authorization boundary. |
-| Database migrations | Supabase and SQLite migrations are maintained separately. Apply and verify new migrations against a staging database before production. |
+| Database migrations | Supabase PostgreSQL and local SQLite migrations are maintained separately. Production must use PostgreSQL; validate Supabase migrations in staging before production. |
 | Roadmap phase | Sprint 4 acceptance testing; verify the delivered Sprint 1–4 modules and PostgreSQL data paths. |
 
 ---
