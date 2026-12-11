@@ -29,6 +29,8 @@ function formatRegistrationTime(createdAt?: string | null) {
 export default function UsersPage() {
   const router = useRouter();
   const [authorized, setAuthorized] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
+  const [savingRoleId, setSavingRoleId] = useState<number | null>(null);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [provider, setProvider] = useState<string | null>(null);
@@ -64,7 +66,10 @@ export default function UsersPage() {
           router.replace('/dashboard');
           return;
         }
-        if (active) setAuthorized(true);
+        if (active) {
+          setCurrentUser(data.user);
+          setAuthorized(true);
+        }
       })
       .catch(() => router.replace('/login'));
     return () => {
@@ -132,6 +137,34 @@ export default function UsersPage() {
       fetchUsers();
     } catch (err: any) {
       setNotification({ type: 'error', message: err.message || 'Block action failed' });
+    }
+  };
+
+  // Assign Role (Superadmin only; enforced again on the server)
+  const handleRoleChange = async (user: AppUser, role: RoleName) => {
+    if (role === user.role) return;
+    if (!window.confirm(`Change ${user.firstName} ${user.lastName} from ${user.role} to ${role}?`)) return;
+    setNotification(null);
+    setSavingRoleId(user.userId);
+
+    try {
+      const res = await fetch(`/api/users/${user.userId}/role`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Role update failed');
+
+      setNotification({
+        type: 'success',
+        message: `${user.firstName} ${user.lastName} is now ${role}.`,
+      });
+      await fetchUsers();
+    } catch (err: any) {
+      setNotification({ type: 'error', message: err.message || 'Role update failed' });
+    } finally {
+      setSavingRoleId(null);
     }
   };
 
@@ -251,6 +284,8 @@ export default function UsersPage() {
   if (!authorized) {
     return <div role="status" className="p-8 text-center text-sm text-slate-500">Checking administrator access…</div>;
   }
+
+  const canAssignRoles = currentUser?.role === 'Superadmin';
 
   // Calculate Status Tab counts (§3.3 & docs/ui/design-system.md)
   const totalCount = users.length;
@@ -471,18 +506,32 @@ export default function UsersPage() {
                     </td>
 
                     <td className="py-3.5 px-4">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-semibold ${
-                          u.role === 'Superadmin'
-                            ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800'
-                            : u.role === 'Admin'
-                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        <Shield className="w-3 h-3" />
-                        {u.role}
-                      </span>
+                      {canAssignRoles && u.userId !== currentUser?.userId ? (
+                        <select
+                          value={u.role}
+                          onChange={(e) => handleRoleChange(u, e.target.value as RoleName)}
+                          disabled={savingRoleId !== null}
+                          aria-label={`Role for ${u.firstName} ${u.lastName}`}
+                          className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-lg py-1 px-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 dark:focus:border-blue-400 disabled:opacity-50 transition"
+                        >
+                          <option value="User">User</option>
+                          <option value="Admin">Admin</option>
+                          <option value="Superadmin">Superadmin</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-semibold ${
+                            u.role === 'Superadmin'
+                              ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800'
+                              : u.role === 'Admin'
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <Shield className="w-3 h-3" />
+                          {u.role}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-3.5 px-4 font-mono text-xs text-slate-600 dark:text-slate-400">
@@ -626,8 +675,12 @@ export default function UsersPage() {
                     className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 dark:focus:border-blue-400 transition"
                   >
                     <option value="User">User</option>
-                    <option value="Admin">Admin</option>
-                    <option value="Superadmin">Superadmin</option>
+                    {canAssignRoles && (
+                      <>
+                        <option value="Admin">Admin</option>
+                        <option value="Superadmin">Superadmin</option>
+                      </>
+                    )}
                   </select>
                 </div>
                 <div>
