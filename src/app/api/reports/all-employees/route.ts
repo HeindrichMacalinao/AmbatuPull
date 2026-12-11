@@ -22,6 +22,8 @@ export async function GET(request: Request) {
     const result = await getAllEmployeesReport();
     return NextResponse.json(result);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Failed to generate report' }, { status: err.status || 500 });
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status >= 500) console.error('[API GET /api/reports/all-employees] error:', err);
+    return NextResponse.json({ error: status < 500 ? err.message : 'Failed to generate report' }, { status });
   }
 }
