@@ -5878,6 +5878,22 @@ export async function getAuditLogs({
 }
 
 export async function getAuditFilterOptions(): Promise<{ tableNames: string[] }> {
+  if (isSupabaseConfigured()) {
+    const { data, error } = await requireSupabaseClient()
+      .from('v_audit_log_viewer')
+      .select('module_table')
+      .not('module_table', 'is', null)
+      .order('module_table', { ascending: true });
+    if (error) throw new Error(`Audit log filter options query failed: ${error.message}`);
+    return {
+      tableNames: [...new Set(
+        (data || [])
+          .map((row: { module_table: string | null }) => row.module_table?.trim())
+          .filter((tableName): tableName is string => Boolean(tableName))
+      )],
+    };
+  }
+
   const db = getSqliteDb();
   const rows = db
     .prepare(
